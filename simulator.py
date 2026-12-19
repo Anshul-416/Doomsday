@@ -166,7 +166,11 @@ stabilize = _sim.stabilize
 
 def generate_csv(path="data.csv", n_ticks=600, seed=7):
     """Dump a labelled dataset for model training and evaluation."""
-    simulator = Simulator(seed=seed)
+    # Same universes (positions and baselines) as the live simulator, so per-universe
+    # baselines learned from this CSV match what the model sees live; only the noise
+    # and random events use `seed`.
+    simulator = Simulator(seed=42)
+    simulator.rng = np.random.default_rng(seed)
     rows = []
 
     for _ in range(n_ticks):
