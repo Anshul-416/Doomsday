@@ -50,24 +50,31 @@ class SimulatorTests(unittest.TestCase):
 class FeatureTests(unittest.TestCase):
     def setUp(self):
         self.frame = pd.DataFrame({
-            feature: np.linspace(index + 1, index + 2, 20)
-            for index, feature in enumerate(FEATURES)
+            "universe_id": ["U-01"] * 20,
+            **{
+                feature: np.linspace(index + 1, index + 2, 20)
+                for index, feature in enumerate(FEATURES)
+            },
         })
-        self.center, self.scale = robust_center_scale(self.frame)
+        self.baselines = robust_center_scale(self.frame)
 
-    def test_robust_center_scale_returns_all_features(self):
-        self.assertEqual(set(self.center), set(FEATURES))
-        self.assertEqual(set(self.scale), set(FEATURES))
-        self.assertTrue(all(value > 0 for value in self.scale.values()))
+    def test_robust_center_scale_returns_global_and_universe_baselines(self):
+        self.assertIn("__global__", self.baselines)
+        self.assertIn("U-01", self.baselines)
+        for baseline in self.baselines.values():
+            self.assertEqual(baseline["center"].shape, (len(FEATURES),))
+            self.assertEqual(baseline["scale"].shape, (len(FEATURES),))
+            self.assertTrue(np.all(baseline["scale"] > 0))
 
-    def test_feature_builder_returns_fifteen_features(self):
-        builder = FeatureBuilder(self.center, self.scale, window=5)
+    def test_feature_builder_returns_eighteen_features(self):
+        builder = FeatureBuilder(self.baselines, window=5)
+        center = self.baselines["U-01"]["center"]
         reading = {
             "universe_id": "U-01",
-            **{feature: float(self.center[feature]) for feature in FEATURES},
+            **{feature: float(center[index]) for index, feature in enumerate(FEATURES)},
         }
         row = builder.update(reading)
-        self.assertEqual(row.shape, (15,))
+        self.assertEqual(row.shape, (18,))
         self.assertTrue(np.allclose(row, 0.0))
 
     def test_batch_and_live_feature_dimensions_match(self):
@@ -80,10 +87,11 @@ class FeatureTests(unittest.TestCase):
                     for j, feature in enumerate(FEATURES)
                 })
                 rows.append(row)
+
         frame = pd.DataFrame(rows)
-        center, scale = robust_center_scale(frame[FEATURES])
-        matrix, labels = build_training_matrix(frame, center, scale)
-        self.assertEqual(matrix.shape, (9, 15))
+        baselines = robust_center_scale(frame)
+        matrix, labels = build_training_matrix(frame, baselines)
+        self.assertEqual(matrix.shape, (9, 18))
         self.assertEqual(labels.shape, (9,))
 
 

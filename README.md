@@ -19,7 +19,7 @@ Keep these shared interfaces stable so the four team workstreams integrate clean
 The current teammate implementation provides:
 
 - Robust median/MAD scaling for the five telemetry signals.
-- Fifteen model features: five per-signal z-scores, five rolling-mean z-scores, and five one-step differences.
+- Eighteen model features: five per-signal z-scores, five rolling-mean z-scores, five one-step differences, and three cross-sensor summary scores.
 - One shared \`FeatureBuilder\` implementation for both training and live scoring.
 - Isolation Forest trained without using labels as fitting targets.
 - A separate calibration step maps anomaly scores into the 0–1 range.
@@ -36,9 +36,11 @@ Activate the project's Python environment, then install dependencies:
 python -m pip install -r requirements.txt
 \`\`\`
 
-Place the team's supplied \`data.csv\` in the repository root (next to \`models.py\`). The CSV contains 18,000 labelled rows: 30 universes x 600 ticks. It is kept out of Git by \`.gitignore\`.
+**Do not copy the committed `data/data.csv` into the repository root.** That file was generated with an older seed and does not match the live simulator's per-universe positions and baselines.
 
-If \`data.csv\` is absent, \`models.py\` calls the simulator's \`generate_csv()\` function to create a fallback dataset. For the team's intended run, keep the original CSV in the repository root.
+The model reads only the root-level `data.csv` (which is ignored by Git). On a fresh setup, leave that file absent: when `models.py` first trains, it calls `simulator.generate_csv()` to generate 18,000 rows (30 universes x 600 ticks) using the same universe layout and baselines as the live simulator. The random noise uses a separate seed.
+
+If you previously trained from the old root-level CSV, delete both `data.csv` and `models/iforest.joblib` before restarting, so the model is retrained from matching data.
 
 ## Collision early warning
 
