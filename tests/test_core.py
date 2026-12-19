@@ -3,7 +3,15 @@
 import unittest
 import pandas as pd
 
-from collision import GRAPH, apply_stabilizer, assess_risk, reset_risk_history, what_if_stabilize
+from collision import (
+    GRAPH,
+    apply_stabilizer,
+    assess_risk,
+    get_neighbors,
+    jarvis_message,
+    reset_risk_history,
+    what_if_stabilize,
+)
 from features import FEATURE_COLUMNS, RollingFeatureBuilder, fit_healthy_baselines
 from schemas import FEATURES, N_UNIVERSES, NEIGHBOR_RADIUS
 from simulator import Simulator, _sim
@@ -48,9 +56,14 @@ class FeatureTests(unittest.TestCase):
         readings = Simulator(random_events=False).next_tick()
         baseline = {
             "__global__": {
-                feature: (8.0 if feature == "energy" else 0.6 if feature == "flux"
-                          else 1.9 if feature == "curvature" else 4.0 if feature == "entropy"
-                          else 0.8, 1.0)
+                feature: (
+                    8.0 if feature == "energy"
+                    else 0.6 if feature == "flux"
+                    else 1.9 if feature == "curvature"
+                    else 4.0 if feature == "entropy"
+                    else 0.8,
+                    1.0,
+                )
                 for feature in FEATURES
             }
         }
@@ -93,7 +106,6 @@ class CollisionTests(unittest.TestCase):
         self.assertTrue(all(0.0 <= item["risk"] <= 1.0 for item in result["alerts"]))
 
     def test_what_if_stabilize_reduces_risk_for_selected_pair(self):
-        # Pick the closest connected pair so its proximity weight is largest.
         pair = max(GRAPH.edges(data=True), key=lambda edge: edge[2]["weight"])[:2]
         scores = {
             uid: {"stability": 100.0, "anomaly": 0.0}
@@ -110,6 +122,16 @@ class CollisionTests(unittest.TestCase):
         _sim.inject("U-01", "spike", magnitude=8.0, duration=10)
         apply_stabilizer("U-01")
         self.assertFalse(any(event["uid"] == "U-01" for event in _sim.events))
+
+    def test_get_neighbors_and_jarvis_message_are_available(self):
+        neighbours = get_neighbors()
+        self.assertIn("U-01", neighbours)
+        sample = {
+            "pair": ["U-01", "U-02"],
+            "risk": 0.80,
+            "severity": "Critical",
+        }
+        self.assertIn("CRITICAL", jarvis_message(sample))
 
 
 if __name__ == "__main__":
