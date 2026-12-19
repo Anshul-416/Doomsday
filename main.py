@@ -307,12 +307,12 @@ async def trigger_collision(universe_id: str):
 @app.post("/api/simulate/corrupt/{universe_id}")
 async def corrupt_feed(universe_id: str):
     uid = _check_universe(universe_id)
-    fault = fusion.inject_conflict(uid, current_tick=sim.t, duration=15)
+    fault = fusion.inject_conflict(uid, current_tick=sim.t, duration=None)
     return {
         "status": "conflicting feed injected",
         "universe_id": uid,
         "source": fault["source"],
-        "duration_ticks": 15,
+        "repair_required": True,
     }
 
 

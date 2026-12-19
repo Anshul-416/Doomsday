@@ -517,7 +517,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
   }
   byId("inject-button").addEventListener("click",()=>sendAction("/api/simulate/inject/","Scheduling anomaly…",d=>"Anomaly injected into "+d.universe_id,"inject"));
   byId("collision-button").addEventListener("click",()=>sendAction("/api/simulate/collision/","Triggering collision…",d=>"Collision at "+d.universe_id+" · spreads to "+(d.neighbours||[]).length+" neighbours in "+d.spread_in_ticks+" ticks","collision"));
-  byId("corrupt-button").addEventListener("click",()=>sendAction("/api/simulate/corrupt/","Injecting conflicting feed…",d=>"Conflicting "+d.source+" at "+d.universe_id+" for "+d.duration_ticks+" ticks","corrupt"));
+  byId("corrupt-button").addEventListener("click",()=>sendAction("/api/simulate/corrupt/","Injecting conflicting feed…",d=>"Conflicting "+d.source+" at "+d.universe_id+" · awaiting repair","corrupt"));
   byId("repair-button").addEventListener("click",()=>sendAction("/api/simulate/repair/","Repairing selected feed…",d=>d.status==="feed repaired"?"Restored "+d.source+" for "+d.universe_id:"No active feed fault for "+d.universe_id,"repair"));
   byId("feed-issue-list").addEventListener("click",event=>{
     const target=event.target.closest("button[data-universe]");

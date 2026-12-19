@@ -41,22 +41,30 @@ class SensorFusionTests(unittest.TestCase):
         for feature, (_, std) in BASELINE.items():
             self.assertLess(abs(result[feature] - changed[feature]), std * 0.2)
 
-    def test_automatic_fault_appears_at_scheduled_tick(self):
+    def test_automatic_fault_appears_and_stays_flagged_until_repaired(self):
         fusion = SensorFusion(seed=23, auto_faults=True, auto_interval=(1, 1))
         readings = [
             self.make_reading(tick=1),
             {**self.make_reading(tick=1), "universe_id": "U-02"},
         ]
 
-        _, diagnostics = fusion.fuse(readings)
+        _, first = fusion.fuse(readings)
         flagged = [
-            (uid, detail) for uid, detail in diagnostics.items()
+            (uid, detail) for uid, detail in first.items()
             if detail["unreliable_sources"]
         ]
-
         self.assertEqual(len(flagged), 1)
+        uid = flagged[0][0]
         self.assertEqual(flagged[0][1]["fault_origin"], "automatic")
-        self.assertEqual(len(flagged[0][1]["unreliable_sources"]), 1)
+
+        later = [{**self.make_reading(tick=2), "universe_id": uid}]
+        _, second = fusion.fuse(later)
+        self.assertTrue(second[uid]["unreliable_sources"])
+        self.assertEqual(fusion.clear_conflict(uid)["origin"], "automatic")
+
+        repaired = [{**self.make_reading(tick=3), "universe_id": uid}]
+        _, third = fusion.fuse(repaired)
+        self.assertEqual(third[uid]["unreliable_sources"], [])
 
     def test_repair_clears_automatic_fault_metadata(self):
         fusion = SensorFusion(seed=29, auto_faults=False)

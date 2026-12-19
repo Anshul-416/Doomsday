@@ -18,13 +18,11 @@ class SensorFusion:
         seed=20261219,
         auto_faults=True,
         auto_interval=DEFAULT_AUTO_INTERVAL,
-        auto_duration=DEFAULT_AUTO_DURATION,
     ):
         self.rng = np.random.default_rng(seed)
         self.faults = {}
         self.auto_faults = bool(auto_faults)
         self.auto_interval = auto_interval
-        self.auto_duration = auto_duration
         self.next_auto_tick = self._next_interval()
 
     def _next_interval(self):
@@ -35,14 +33,15 @@ class SensorFusion:
         self, universe_id, current_tick, duration=15,
         source=FAULT_SOURCE, origin="manual"
     ):
-        """Make one monitoring feed contradict the other two for a fixed duration."""
+        """Mark one monitoring feed unreliable until repaired or explicitly expired."""
         if source not in SOURCES:
             raise ValueError(f"Unknown telemetry source: {source}")
+        end_tick = None if duration is None else int(current_tick) + int(duration)
         self.faults[universe_id] = {
             "source": source,
             "origin": origin,
             "start_tick": int(current_tick) + 1,
-            "end_tick": int(current_tick) + int(duration),
+            "end_tick": end_tick,
         }
         return dict(self.faults[universe_id])
 
@@ -65,12 +64,10 @@ class SensorFusion:
         if candidates and not active:
             uid = str(self.rng.choice(candidates))
             source = str(self.rng.choice(SOURCES))
-            low, high = self.auto_duration
-            duration = int(self.rng.integers(int(low), int(high) + 1))
             self.inject_conflict(
                 uid,
                 current_tick=int(tick) - 1,
-                duration=duration,
+                duration=None,
                 source=source,
                 origin="automatic",
             )
@@ -86,7 +83,7 @@ class SensorFusion:
 
         tick = int(readings[0].get("t", 0))
         for uid, fault in list(self.faults.items()):
-            if int(fault["end_tick"]) < tick:
+            if fault["end_tick"] is not None and int(fault["end_tick"]) < tick:
                 self.faults.pop(uid, None)
 
         self._maybe_inject_automatic_fault(readings, tick)
@@ -99,7 +96,8 @@ class SensorFusion:
             fault = self.faults.get(uid)
             fault_active = bool(
                 fault
-                and fault["start_tick"] <= tick <= fault["end_tick"]
+                and fault["start_tick"] <= tick
+                and (fault["end_tick"] is None or tick <= fault["end_tick"])
             )
 
             source_rows = {}

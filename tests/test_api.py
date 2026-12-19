@@ -69,7 +69,7 @@ class ApiTests(unittest.TestCase):
             payload = response.json()
             self.assertEqual(payload["status"], "conflicting feed injected")
             self.assertEqual(payload["source"], "FEED-C")
-            self.assertEqual(payload["duration_ticks"], 15)
+            self.assertTrue(payload["repair_required"])
             main.fusion.clear_conflict("U-05")
 
     def test_repair_feed_endpoint_clears_conflicting_source(self):
