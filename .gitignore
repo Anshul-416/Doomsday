@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Generated data and local files
+data/*.csv
+*.log
+.DS_Store
+Thumbs.db
+
+# Editors
+.vscode/
+.idea/

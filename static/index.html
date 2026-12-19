@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>STARK PROTOCOL | Multiverse Monitor</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07121d;
+      --panel: #0c1d2b;
+      --panel-2: #102536;
+      --line: #1d3a4d;
+      --text: #e8f1f5;
+      --muted: #8ca5b4;
+      --cyan: #53d7e8;
+      --green: #8ce0b1;
+      --amber: #ffc66d;
+      --red: #ff747e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background:
+        radial-gradient(circle at 80% 0%, rgba(36, 123, 145, .16), transparent 30rem),
+        var(--bg);
+      color: var(--text);
+      font: 14px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    .shell { max-width: 1440px; margin: 0 auto; padding: 28px; }
+    header { display: flex; justify-content: space-between; align-items: center; gap: 20px; margin-bottom: 24px; }
+    .eyebrow { color: var(--cyan); font-size: 11px; letter-spacing: .2em; font-weight: 800; }
+    h1 { margin: 5px 0 0; font-size: clamp(22px, 3vw, 34px); letter-spacing: .04em; }
+    .subtitle { color: var(--muted); margin-top: 4px; }
+    .connection { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 12px currentColor; }
+    .dot.online { background: var(--green); }
+    .metrics { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
+    .panel, .metric {
+      background: linear-gradient(145deg, rgba(16,37,54,.96), rgba(9,25,38,.96));
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      box-shadow: 0 12px 30px rgba(0,0,0,.12);
+    }
+    .metric { padding: 16px 18px; min-height: 104px; }
+    .metric-label { color: var(--muted); text-transform: uppercase; letter-spacing: .12em; font-size: 10px; font-weight: 700; }
+    .metric-value { margin-top: 7px; font-size: 29px; font-weight: 750; letter-spacing: -.04em; }
+    .metric-note { color: var(--muted); font-size: 11px; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, .85fr); gap: 14px; }
+    .panel { padding: 18px; min-width: 0; }
+    .panel-head { display: flex; justify-content: space-between; gap: 12px; align-items: center; margin-bottom: 12px; }
+    h2 { margin: 0; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; }
+    .muted { color: var(--muted); font-size: 11px; }
+    .map-wrap { position: relative; min-height: 330px; }
+    canvas { display: block; width: 100%; height: 330px; }
+    .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 4px; color: var(--muted); font-size: 11px; }
+    .legend span { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+    .side { display: grid; grid-template-rows: auto 1fr; gap: 14px; }
+    .trend { height: 125px; }
+    .trend canvas { height: 125px; }
+    .alerts { display: flex; flex-direction: column; gap: 8px; max-height: 340px; overflow: auto; }
+    .alert { border: 1px solid var(--line); border-left: 3px solid var(--amber); background: rgba(6,18,28,.55); border-radius: 9px; padding: 9px 11px; }
+    .alert.Critical { border-left-color: var(--red); }
+    .alert.Watch { border-left-color: var(--cyan); }
+    .alert-title { display: flex; justify-content: space-between; font-size: 11px; font-weight: 800; }
+    .alert-message { color: var(--muted); margin-top: 3px; font-size: 11px; }
+    .controls { margin-top: 14px; display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+    select, button { border: 1px solid var(--line); background: #102536; color: var(--text); border-radius: 8px; padding: 9px 12px; font: inherit; }
+    button { cursor: pointer; border-color: rgba(83,215,232,.45); color: var(--cyan); font-weight: 700; }
+    button:hover { background: #17384a; }
+    .footer { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; margin-top: 16px; }
+    .empty { color: var(--muted); text-align: center; padding: 28px 10px; }
+    @media (max-width: 900px) {
+      .metrics { grid-template-columns: repeat(3, 1fr); }
+      .layout { grid-template-columns: 1fr; }
+      .side { grid-template-columns: 1fr 1fr; grid-template-rows: auto; }
+    }
+    @media (max-width: 600px) {
+      .shell { padding: 16px; }
+      header { align-items: flex-start; flex-direction: column; }
+      .metrics { grid-template-columns: repeat(2, 1fr); }
+      .side { grid-template-columns: 1fr; }
+      .metric-value { font-size: 24px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <div class="eyebrow">S.H.I.E.L.D. // REALITY MONITORING DIVISION</div>
+        <h1>STARK PROTOCOL</h1>
+        <div class="subtitle">Multiverse Stability Monitor <span id="tick-label">· Initialising</span></div>
+      </div>
+      <div class="connection"><span id="connection-dot" class="dot"></span><span id="connection-label">Connecting to telemetry stream…</span></div>
+    </header>
+
+    <section class="metrics">
+      <div class="metric"><div class="metric-label">Universes monitored</div><div class="metric-value" id="metric-universes">—</div><div class="metric-note">Live telemetry nodes</div></div>
+      <div class="metric"><div class="metric-label">Average stability</div><div class="metric-value" id="metric-stability">—</div><div class="metric-note">Out of 100</div></div>
+      <div class="metric"><div class="metric-label">Anomalies detected</div><div class="metric-value" id="metric-anomalies">—</div><div class="metric-note">Current simulation tick</div></div>
+      <div class="metric"><div class="metric-label">Unstable universes</div><div class="metric-value" id="metric-unstable">—</div><div class="metric-note">Watch, Warning or Critical</div></div>
+      <div class="metric"><div class="metric-label">Critical pairs</div><div class="metric-value" id="metric-pairs">—</div><div class="metric-note">High collision-risk links</div></div>
+    </section>
+
+    <section class="layout">
+      <div class="panel">
+        <div class="panel-head">
+          <div><h2>Universe proximity field</h2><div class="muted">Node colour represents current stability</div></div>
+          <div class="muted" id="map-count">50 nodes</div>
+        </div>
+        <div class="map-wrap"><canvas id="universe-map"></canvas></div>
+        <div class="legend">
+          <span><i class="swatch" style="background:var(--green)"></i>Stable</span>
+          <span><i class="swatch" style="background:var(--amber)"></i>Watch / Warning</span>
+          <span><i class="swatch" style="background:var(--red)"></i>Critical</span>
+        </div>
+        <div class="controls">
+          <select id="universe-select" aria-label="Select universe"></select>
+          <button id="inject-button">Inject anomaly</button>
+          <span id="inject-status" class="muted">Controlled demo event · 5 ticks</span>
+        </div>
+      </div>
+
+      <div class="side">
+        <div class="panel">
+          <div class="panel-head"><div><h2>Stability trend</h2><div class="muted">Average stability per live tick</div></div><span class="muted" id="trend-value">—</span></div>
+          <div class="trend"><canvas id="trend-chart"></canvas></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head"><div><h2>Threat alert feed</h2><div class="muted">Current tick · anomaly and collision signals</div></div><span class="muted" id="alert-count">0 alerts</span></div>
+          <div id="alert-list" class="alerts"><div class="empty">Waiting for telemetry…</div></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="footer">
+      <span>OPERATION: DOOMSDAY · ROUND 1 PROTOTYPE</span>
+      <span id="last-updated">No telemetry received</span>
+    </div>
+  </main>
+
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const history = [];
+    let latestUniverses = [];
+    let socket;
+
+    function stabilityColor(score) {
+      if (score < 35) return "#ff747e";
+      if (score < 80) return "#ffc66d";
+      return "#8ce0b1";
+    }
+
+    function setupCanvas(canvas) {
+      const ratio = window.devicePixelRatio || 1;
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      canvas.width = Math.max(1, Math.floor(width * ratio));
+      canvas.height = Math.max(1, Math.floor(height * ratio));
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      return { ctx, width, height };
+    }
+
+    function drawMap(universes) {
+      const canvas = byId("universe-map");
+      const setup = setupCanvas(canvas);
+      const ctx = setup.ctx;
+      const width = setup.width;
+      const height = setup.height;
+      ctx.clearRect(0, 0, width, height);
+
+      const positions = new Map();
+      universes.forEach((u) => {
+        const x = 25 + (u.position_x / 9) * (width - 50);
+        const y = 25 + (u.position_y / 4) * (height - 50);
+        positions.set(u.universe_id, { x, y, u });
+      });
+
+      ctx.strokeStyle = "rgba(83,215,232,.12)";
+      ctx.lineWidth = 1;
+      for (const item of positions.values()) {
+        const right = universes.find((v) => v.position_x === item.u.position_x + 1 && v.position_y === item.u.position_y);
+        const down = universes.find((v) => v.position_x === item.u.position_x && v.position_y === item.u.position_y + 1);
+        [right, down].filter(Boolean).forEach((neighbor) => {
+          const target = positions.get(neighbor.universe_id);
+          ctx.beginPath();
+          ctx.moveTo(item.x, item.y);
+          ctx.lineTo(target.x, target.y);
+          ctx.stroke();
+        });
+      }
+
+      for (const item of positions.values()) {
+        const color = stabilityColor(item.u.stability_score);
+        ctx.beginPath();
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = item.u.is_anomaly ? 18 : 8;
+        ctx.arc(item.x, item.y, item.u.is_anomaly ? 7 : 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        if (item.u.is_anomaly) {
+          ctx.beginPath();
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = .55;
+          ctx.arc(item.x, item.y, 12, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.globalAlpha = 1;
+        }
+      }
+    }
+
+    function drawTrend() {
+      const canvas = byId("trend-chart");
+      const setup = setupCanvas(canvas);
+      const ctx = setup.ctx;
+      const width = setup.width;
+      const height = setup.height;
+      ctx.clearRect(0, 0, width, height);
+
+      [25, 50, 75].forEach((value) => {
+        const y = height - (value / 100) * (height - 10) - 5;
+        ctx.strokeStyle = "rgba(140,165,180,.14)";
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+        ctx.stroke();
+      });
+
+      if (history.length < 2) return;
+      ctx.beginPath();
+      history.forEach((value, index) => {
+        const x = (index / (history.length - 1)) * width;
+        const y = height - (value / 100) * (height - 10) - 5;
+        if (index === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = "#53d7e8";
+      ctx.lineWidth = 2;
+      ctx.shadowColor = "#53d7e8";
+      ctx.shadowBlur = 8;
+      ctx.stroke();
+      ctx.shadowBlur = 0;
+    }
+
+    function renderAlerts(alerts) {
+      const list = byId("alert-list");
+      byId("alert-count").textContent = alerts.length + " alerts";
+      if (!alerts.length) {
+        list.innerHTML = '<div class="empty">No active threats detected.</div>';
+        return;
+      }
+      list.innerHTML = alerts.slice(0, 20).map((alert) => {
+        const severity = String(alert.severity || "Watch");
+        return '<div class="alert ' + severity + '">' +
+          '<div class="alert-title"><span>' + severity.toUpperCase() + ' · ' + alert.category + '</span><span>' + alert.alert_id + '</span></div>' +
+          '<div class="alert-message">' + alert.message + '</div></div>';
+      }).join("");
+    }
+
+    function render(snapshot) {
+      const summary = snapshot.summary;
+      latestUniverses = snapshot.universes || [];
+      byId("tick-label").textContent = "· Tick " + snapshot.tick;
+      byId("metric-universes").textContent = summary.universe_count;
+      byId("metric-stability").textContent = summary.average_stability.toFixed(1);
+      byId("metric-anomalies").textContent = summary.anomaly_count;
+      byId("metric-unstable").textContent = summary.unstable_count;
+      byId("metric-pairs").textContent = summary.high_risk_pairs;
+      byId("trend-value").textContent = summary.average_stability.toFixed(1) + " / 100";
+      byId("map-count").textContent = latestUniverses.length + " nodes";
+      byId("last-updated").textContent = "Updated " + new Date(snapshot.timestamp).toLocaleTimeString();
+
+      history.push(summary.average_stability);
+      if (history.length > 40) history.shift();
+      drawMap(latestUniverses);
+      drawTrend();
+      renderAlerts(snapshot.alerts || []);
+
+      const select = byId("universe-select");
+      const selected = select.value;
+      if (select.options.length !== latestUniverses.length) {
+        select.innerHTML = latestUniverses.map((u) => '<option value="' + u.universe_id + '">' + u.universe_id + '</option>').join("");
+        if (selected) select.value = selected;
+      }
+    }
+
+    function connect() {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+      socket = new WebSocket(protocol + "//" + window.location.host + "/ws");
+      socket.onopen = () => {
+        byId("connection-dot").classList.add("online");
+        byId("connection-label").textContent = "Live telemetry connected";
+      };
+      socket.onmessage = (event) => {
+        try { render(JSON.parse(event.data)); } catch (error) { console.error(error); }
+      };
+      socket.onclose = () => {
+        byId("connection-dot").classList.remove("online");
+        byId("connection-label").textContent = "Disconnected · reconnecting…";
+        setTimeout(connect, 1800);
+      };
+      socket.onerror = () => socket.close();
+    }
+
+    byId("inject-button").addEventListener("click", async () => {
+      const universeId = byId("universe-select").value;
+      if (!universeId) return;
+      byId("inject-status").textContent = "Scheduling anomaly…";
+      try {
+        const response = await fetch("/api/simulate/inject/" + encodeURIComponent(universeId), { method: "POST" });
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.detail || "Request failed");
+        byId("inject-status").textContent = "Anomaly injected into " + data.universe_id;
+      } catch (error) {
+        byId("inject-status").textContent = error.message;
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      if (latestUniverses.length) drawMap(latestUniverses);
+      drawTrend();
+    });
+
+    connect();
+  </script>
+</body>
+</html>
