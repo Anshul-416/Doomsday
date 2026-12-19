@@ -61,6 +61,7 @@ class SensorFusionTests(unittest.TestCase):
         _, second = fusion.fuse(later)
         self.assertTrue(second[uid]["unreliable_sources"])
         self.assertEqual(fusion.clear_conflict(uid)["origin"], "automatic")
+        fusion.auto_faults = False
 
         repaired = [{**self.make_reading(tick=3), "universe_id": uid}]
         _, third = fusion.fuse(repaired)

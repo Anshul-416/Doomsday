@@ -22,6 +22,7 @@ class SensorFusion:
         self.faults = {}
         self.auto_faults = bool(auto_faults)
         self.auto_interval = auto_interval
+        self.current_tick = 0
         self.next_auto_tick = self._next_interval()
 
     def _next_interval(self):
@@ -46,7 +47,14 @@ class SensorFusion:
 
     def clear_conflict(self, universe_id):
         """Clear an active or scheduled fault and return its metadata."""
-        return self.faults.pop(universe_id, None)
+        fault = self.faults.pop(universe_id, None)
+        if (
+            fault is not None
+            and self.auto_faults
+            and self.next_auto_tick <= self.current_tick
+        ):
+            self.next_auto_tick = self.current_tick + self._next_interval()
+        return fault
 
     def _maybe_inject_automatic_fault(self, readings, tick):
         if not self.auto_faults or tick < self.next_auto_tick:
@@ -61,7 +69,10 @@ class SensorFusion:
             row["universe_id"] for row in readings
             if row["universe_id"] not in active
         ]
-        if candidates and not active:
+        if active:
+            return
+
+        if candidates:
             uid = str(self.rng.choice(candidates))
             source = str(self.rng.choice(SOURCES))
             self.inject_conflict(
@@ -72,8 +83,8 @@ class SensorFusion:
                 origin="automatic",
             )
 
-        # Schedule the next opportunity from this tick. This prevents repeated
-        # faults on consecutive ticks and keeps automatic events occasional.
+        # Schedule the next opportunity from this tick. A detected fault remains
+        # latched until repaired, so no second fault is created while one is open.
         self.next_auto_tick = int(tick) + self._next_interval()
 
     def fuse(self, readings):
@@ -82,6 +93,7 @@ class SensorFusion:
             return [], {}
 
         tick = int(readings[0].get("t", 0))
+        self.current_tick = tick
         for uid, fault in list(self.faults.items()):
             if fault["end_tick"] is not None and int(fault["end_tick"]) < tick:
                 self.faults.pop(uid, None)
