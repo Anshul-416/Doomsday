@@ -26,14 +26,12 @@ CALIBRATION_SCALE_FLOOR = 0.015
 
 
 def _ensure_training_data(path: Path) -> None:
-    """Generate the reproducible dataset if the original CSV is not present."""
-    if path.exists():
-        return
-
-    from simulator import generate_csv
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    generate_csv(path=str(path), n_ticks=600, seed=7)
+    """Require the team's labelled CSV; do not silently substitute another dataset."""
+    if not path.exists():
+        raise FileNotFoundError(
+            f"Required training dataset not found: {path}. "
+            "Download the team's data.csv and place it in the repository root."
+        )
 
 
 def train_model(data_path: Path = DATA_PATH, model_path: Path = MODEL_PATH) -> dict:
