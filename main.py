@@ -70,7 +70,9 @@ def advance_simulation() -> dict:
     raw_readings = sim.next_tick()
     readings, feed_diagnostics = fusion.fuse(raw_readings)
     scores = score_tick(readings)
-    risk_alerts = collision.assess_risk(scores)["alerts"]
+    risk_assessment = collision.assess_risk(scores)
+    risk_alerts = risk_assessment["alerts"]
+    pairwise_risks = risk_assessment.get("pairwise", [])
     tick = sim.t
     timestamp = datetime.now(timezone.utc).isoformat()
 
@@ -203,6 +205,11 @@ def advance_simulation() -> dict:
         "universes": universe_records,
         "edges": EDGES,
         "collision_risks": collision_risks[:25],
+        "pairwise_risks": [
+            {"universe_a": item["pair"][0], "universe_b": item["pair"][1],
+             "risk_score": round(item["risk"] * 100, 1), "severity": item["severity"]}
+            for item in pairwise_risks
+        ],
         "alerts": current_alerts,
         "unreliable_readings": unreliable_readings,
         "briefing": briefing,

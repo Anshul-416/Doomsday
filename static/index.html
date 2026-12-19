@@ -80,6 +80,16 @@ canvas{display:block;width:100%;height:100%}
 .feed-issue .feed-select-label{font-size:9px;color:#f4df69;white-space:nowrap}
 .feed-issue.selected{border-color:rgba(84,191,255,.65);background:rgba(24,43,65,.55)}
 .feed-empty{font-size:10px;color:#9c95b0;padding:8px 2px}
+.universe-intel{margin-top:12px;border:1px solid rgba(84,191,255,.3);border-radius:9px;padding:13px 14px;background:linear-gradient(110deg,rgba(13,35,55,.42),rgba(13,11,31,.78))}
+.intel-top{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:10px 0}
+.intel-stat{background:rgba(5,8,22,.65);border:1px solid rgba(84,191,255,.18);border-radius:7px;padding:10px}
+.intel-stat small{display:block;color:var(--muted);font-size:9px;letter-spacing:.13em;text-transform:uppercase}
+.intel-stat strong{display:block;font-size:24px;margin-top:3px;font-variant-numeric:tabular-nums}
+.pair-risk-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.pair-risk{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;background:rgba(5,8,22,.6);border:1px solid rgba(164,119,255,.16);border-radius:6px;font-size:11px}
+.pair-risk strong{font-variant-numeric:tabular-nums}
+.pair-risk .Normal{color:var(--green)}.pair-risk .Watch{color:var(--yellow)}.pair-risk .Warning{color:var(--orange)}.pair-risk .Critical{color:var(--red)}
+.intel-empty{font-size:10px;color:var(--muted);padding:8px 2px}
 button.repair{color:#65f5ae;border-color:rgba(101,245,174,.48)}
 button:disabled{opacity:.38;cursor:not-allowed;transform:none;filter:saturate(.4)}
 .wave{display:flex;align-items:center;gap:3px;height:17px;margin-top:7px}
@@ -191,6 +201,19 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
         <div class="feed-empty">No unreliable readings currently flagged. Monitoring all three feeds.</div>
       </div>
     </section>
+    <section class="universe-intel" aria-live="polite">
+      <div class="feed-watch-head">
+        <div><div class="feed-watch-title" style="color:var(--blue)">◈ Universe Intelligence</div>
+        <div class="feed-watch-sub">Live stability and collision exposure for the selected universe.</div></div>
+        <span class="panel-code" id="intel-universe">NO SELECTION</span>
+      </div>
+      <div class="intel-top">
+        <div class="intel-stat"><small>Current stability</small><strong id="intel-stability">—</strong><small id="intel-status">Awaiting telemetry</small></div>
+        <div class="intel-stat"><small>Highest pairwise risk</small><strong id="intel-max-risk">—</strong><small id="intel-max-pair">No pair selected</small></div>
+      </div>
+      <div class="hud-label">Connected universe pairs</div>
+      <div class="pair-risk-list" id="pair-risk-list"><div class="intel-empty">Select a universe to inspect its collision exposure.</div></div>
+    </section>
     <div class="controls">
       <select id="universe-select" aria-label="Select universe"><option value="">Waiting for universes…</option></select>
       <button id="inject-button" class="primary" type="button">＋ Inject anomaly <small>[I]</small></button>
@@ -227,7 +250,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
   "use strict";
   const byId = id => document.getElementById(id);
   const history = [];
-  let latestUniverses = [], latestEdges = [], latestRisks = [], nodePositions = new Map();
+  let latestUniverses = [], latestEdges = [], latestRisks = [], latestPairwiseRisks = [], nodePositions = new Map();
   let socket = null, reconnectTimer = null, animationFrame = 0, lastSnapshot = null;
   let selectedId = "", briefingText = "", bannerTimer = null, soundEnabled = false, audioContext = null;
   let effects = [], lastCriticalSignature = "";
@@ -416,11 +439,41 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
       byId("repair-button").disabled=true;
     }
   }
+  function renderUniverseIntel() {
+    const selected=latestUniverses.find(u=>String(u.universe_id)===selectedId);
+    const list=byId("pair-risk-list");
+    if(!selected){
+      byId("intel-universe").textContent="NO SELECTION";
+      byId("intel-stability").textContent="—";
+      byId("intel-status").textContent="Awaiting telemetry";
+      byId("intel-max-risk").textContent="—";
+      byId("intel-max-pair").textContent="No pair selected";
+      list.innerHTML='<div class="intel-empty">Select a universe to inspect its collision exposure.</div>';
+      return;
+    }
+    const stability=Number(selected.stability_score??0),status=statusOf(selected);
+    byId("intel-universe").textContent=selectedId;
+    byId("intel-stability").textContent=stability.toFixed(1)+" / 100";
+    byId("intel-stability").style.color=COLORS[status];
+    byId("intel-status").textContent=status.toUpperCase()+" · anomaly "+(Number(selected.anomaly_score??0)*100).toFixed(1)+"%";
+    const pairs=latestPairwiseRisks.filter(r=>String(r.universe_a)===selectedId||String(r.universe_b)===selectedId).sort((a,b)=>Number(b.risk_score)-Number(a.risk_score));
+    const highest=pairs[0];
+    byId("intel-max-risk").textContent=highest?Number(highest.risk_score).toFixed(1)+"%":"0.0%";
+    byId("intel-max-risk").style.color=highest?({"Critical":"#ff526b","Warning":"#ff9b55","Watch":"#f4df69","Normal":"#65f5ae"}[highest.severity]||"#65f5ae"):"#65f5ae";
+    byId("intel-max-pair").textContent=highest?((highest.universe_a===selectedId?highest.universe_b:highest.universe_a)+" · "+highest.severity):"No connected pairs";
+    if(!pairs.length){list.innerHTML='<div class="intel-empty">No connected universe pairs available.</div>';return;}
+    list.innerHTML=pairs.map(pair=>{
+      const other=pair.universe_a===selectedId?pair.universe_b:pair.universe_a;
+      const severity=["Normal","Watch","Warning","Critical"].includes(pair.severity)?pair.severity:"Normal";
+      return '<div class="pair-risk"><span>'+esc(selectedId)+' ↔ '+esc(other)+'</span><span><strong>'+Number(pair.risk_score).toFixed(1)+'%</strong> · <b class="'+severity+'">'+severity+'</b></span></div>';
+    }).join("");
+  }
   function selectUniverse(uid) {
     if(!latestUniverses.some(u=>String(u.universe_id)===String(uid)))return;
     selectedId=String(uid);
     syncSelector();
     renderFeedIssues(lastSnapshot?.unreliable_readings||[]);
+    renderUniverseIntel();
   }
   function renderFeedIssues(issues) {
     const list=byId("feed-issue-list");
@@ -444,6 +497,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
     latestUniverses=Array.isArray(snapshot.universes)?snapshot.universes:[];
     latestEdges=Array.isArray(snapshot.edges)?snapshot.edges:[];
     latestRisks=Array.isArray(snapshot.collision_risks)?snapshot.collision_risks:[];
+    latestPairwiseRisks=Array.isArray(snapshot.pairwise_risks)?snapshot.pairwise_risks:[];
     const summary=snapshot.summary&&typeof snapshot.summary==="object"?snapshot.summary:{};
     syncSelector();
     byId("tick-label").textContent=Number.isFinite(Number(snapshot.tick))?String(snapshot.tick):"—";
@@ -462,6 +516,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
     history.push(Number(summary.average_stability)||0);if(history.length>50)history.shift();
     renderAlerts(snapshot.alerts,latestRisks);
     renderFeedIssues(snapshot.unreliable_readings);
+    renderUniverseIntel();
     drawTrend();
     const critical=latestRisks.filter(r=>String(r.severity)==="Critical").map(r=>[r.universe_a,r.universe_b].sort().join("|")).sort().join(",");
     if(critical&&critical!==lastCriticalSignature){lastCriticalSignature=critical;if(soundEnabled)playTone(180,.18,"sawtooth");}

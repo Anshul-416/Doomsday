@@ -123,6 +123,7 @@ def assess_risk(scores: dict) -> dict:
     }
 
     alerts = []
+    pairwise = []
     for a, b, data in G.edges(data=True):
         if a not in inst or b not in inst:
             continue
@@ -145,6 +146,11 @@ def assess_risk(scores: dict) -> dict:
             risk = max(risk, forecast)
 
         severity = _tier(risk)
+        pairwise.append({
+            "pair": [a, b],
+            "risk": round(risk, 4),
+            "severity": severity or "Normal",
+        })
         if severity:
             alerts.append({
                 "pair": [a, b],
@@ -162,7 +168,8 @@ def assess_risk(scores: dict) -> dict:
             del _stabilized[uid]
 
     alerts.sort(key=lambda item: -item["risk"])
-    return {"alerts": alerts}
+    pairwise.sort(key=lambda item: -item["risk"])
+    return {"alerts": alerts, "pairwise": pairwise}
 
 
 def apply_stabilizer(uid: str) -> None:
