@@ -1,6 +1,8 @@
-"""Smoke tests for simulator, rolling features, and collision prevention."""
+"""Tests for the teammate FeatureBuilder/model contract and collision module."""
 
 import unittest
+
+import numpy as np
 import pandas as pd
 
 from collision import (
@@ -12,7 +14,12 @@ from collision import (
     reset_risk_history,
     what_if_stabilize,
 )
-from features import FEATURE_COLUMNS, RollingFeatureBuilder, fit_healthy_baselines
+from features import (
+    FeatureBuilder,
+    build_training_matrix,
+    robust_center_scale,
+)
+from models import score_tick
 from schemas import FEATURES, N_UNIVERSES, NEIGHBOR_RADIUS
 from simulator import Simulator, _sim
 
@@ -23,15 +30,15 @@ class SimulatorTests(unittest.TestCase):
         self.assertEqual(len(FEATURES), 5)
         self.assertEqual(NEIGHBOR_RADIUS, 3.0)
 
-    def test_next_tick_returns_one_reading_per_universe(self):
-        simulator = Simulator(random_events=False)
+    def test_next_tick_returns_thirty_universes(self):
+        simulator = Simulator(seed=11, random_events=False)
         readings = simulator.next_tick()
         self.assertEqual(len(readings), 30)
         self.assertEqual(readings[0]["universe_id"], "U-01")
         self.assertEqual(readings[0]["t"], 1)
         self.assertTrue(set(FEATURES).issubset(readings[0]))
 
-    def test_collision_spreads_to_neighbours_after_three_ticks(self):
+    def test_collision_spreads_after_three_ticks(self):
         simulator = Simulator(seed=42, random_events=False)
         simulator.trigger_collision("U-01")
         neighbours = simulator.get_neighbors("U-01")
@@ -42,8 +49,8 @@ class SimulatorTests(unittest.TestCase):
         simulator.next_tick()
         self.assertEqual(simulator.get_labels()[neighbours[0]], 1)
 
-    def test_stabilize_cancels_active_event(self):
-        simulator = Simulator(random_events=False)
+    def test_simulator_stabilize_cancels_source_event(self):
+        simulator = Simulator(seed=10, random_events=False)
         simulator.trigger_collision("U-01")
         simulator.next_tick()
         simulator.stabilize("U-01")
@@ -52,60 +59,79 @@ class SimulatorTests(unittest.TestCase):
 
 
 class FeatureTests(unittest.TestCase):
-    def test_live_feature_builder_returns_twenty_features(self):
-        readings = Simulator(random_events=False).next_tick()
-        baseline = {
-            "__global__": {
-                feature: (
-                    8.0 if feature == "energy"
-                    else 0.6 if feature == "flux"
-                    else 1.9 if feature == "curvature"
-                    else 4.0 if feature == "entropy"
-                    else 0.8,
-                    1.0,
-                )
-                for feature in FEATURES
-            }
-        }
-        feature_frame = RollingFeatureBuilder(baseline, window=5).transform_tick(readings)
-        self.assertEqual(len(FEATURE_COLUMNS), 20)
-        self.assertEqual(feature_frame.shape, (30, 20))
+    def setUp(self):
+        self.frame = pd.DataFrame({
+            feature: np.linspace(index + 1, index + 2, 20)
+            for index, feature in enumerate(FEATURES)
+        })
+        self.center, self.scale = robust_center_scale(self.frame)
 
-    def test_healthy_baselines_can_be_fitted(self):
-        simulator = Simulator(random_events=False)
+    def test_robust_center_scale_returns_all_features(self):
+        self.assertEqual(set(self.center), set(FEATURES))
+        self.assertEqual(set(self.scale), set(FEATURES))
+        self.assertTrue(all(value > 0 for value in self.scale.values()))
+
+    def test_feature_builder_returns_fifteen_features(self):
+        builder = FeatureBuilder(self.center, self.scale, window=5)
+        reading = {
+            "universe_id": "U-01",
+            **{feature: float(self.center[feature]) for feature in FEATURES},
+        }
+        row = builder.update(reading)
+        self.assertEqual(row.shape, (15,))
+        self.assertTrue(np.allclose(row, 0.0))
+
+    def test_batch_and_live_feature_dimensions_match(self):
         rows = []
-        for _ in range(10):
-            for reading in simulator.next_tick():
-                row = dict(reading)
-                row["label"] = 0
+        for tick in range(1, 4):
+            for index in range(3):
+                row = {"universe_id": f"U-{index + 1:02d}", "t": tick, "label": 0}
+                row.update({feature: float(tick + index + j) for j, feature in enumerate(FEATURES)})
                 rows.append(row)
-        baselines = fit_healthy_baselines(pd.DataFrame(rows))
-        self.assertIn("U-01", baselines)
-        self.assertIn("__global__", baselines)
+        frame = pd.DataFrame(rows)
+        center, scale = robust_center_scale(frame[FEATURES])
+        matrix, labels = build_training_matrix(frame, center, scale)
+        self.assertEqual(matrix.shape, (9, 15))
+        self.assertEqual(labels.shape, (9,))
+
+
+class ModelTests(unittest.TestCase):
+    def test_score_tick_returns_shared_contract(self):
+        simulator = Simulator(seed=55, random_events=False)
+        scores = score_tick(simulator.next_tick())
+        self.assertEqual(len(scores), N_UNIVERSES)
+        for value in scores.values():
+            self.assertTrue(0.0 <= value["stability"] <= 100.0)
+            self.assertTrue(0.0 <= value["anomaly"] <= 1.0)
 
 
 class CollisionTests(unittest.TestCase):
     def setUp(self):
         reset_risk_history()
 
-    def test_proximity_graph_has_all_universes(self):
+    def test_graph_and_neighbor_api(self):
         self.assertEqual(GRAPH.number_of_nodes(), N_UNIVERSES)
         self.assertGreater(GRAPH.number_of_edges(), 0)
+        self.assertIn("U-01", get_neighbors())
 
-    def test_risk_alerts_follow_the_shared_contract(self):
+    def test_risk_alert_contract_and_jarvis_message(self):
+        pair = max(GRAPH.edges(data=True), key=lambda edge: edge[2]["weight"])[:2]
         scores = {
             uid: {"stability": 100.0, "anomaly": 0.0}
             for uid in GRAPH.nodes
         }
-        pair = next(iter(GRAPH.edges))
         for uid in pair:
-            scores[uid] = {"stability": 5.0, "anomaly": 0.95}
+            scores[uid] = {"stability": 2.0, "anomaly": 0.99}
+
         result = assess_risk(scores)
         self.assertIn("alerts", result)
-        self.assertTrue(all(set(item) == {"pair", "risk", "severity"} for item in result["alerts"]))
-        self.assertTrue(all(0.0 <= item["risk"] <= 1.0 for item in result["alerts"]))
+        self.assertTrue(result["alerts"])
+        alert = result["alerts"][0]
+        self.assertEqual(set(alert), {"pair", "risk", "severity"})
+        self.assertTrue(0.0 <= alert["risk"] <= 1.0)
+        self.assertIn("Sir", jarvis_message(alert))
 
-    def test_what_if_stabilize_reduces_risk_for_selected_pair(self):
+    def test_what_if_stabilize_reduces_pair_risk(self):
         pair = max(GRAPH.edges(data=True), key=lambda edge: edge[2]["weight"])[:2]
         scores = {
             uid: {"stability": 100.0, "anomaly": 0.0}
@@ -113,25 +139,13 @@ class CollisionTests(unittest.TestCase):
         }
         for uid in pair:
             scores[uid] = {"stability": 0.0, "anomaly": 1.0}
-
         result = what_if_stabilize(pair[0], scores)
-        self.assertGreater(result["risk_before"], 0.0)
-        self.assertLess(result["risk_after"], result["risk_before"])
+        self.assertGreater(result["risk_before"], result["risk_after"])
 
-    def test_apply_stabilizer_cancels_live_event(self):
+    def test_apply_stabilizer_cancels_live_simulator_event(self):
         _sim.inject("U-01", "spike", magnitude=8.0, duration=10)
         apply_stabilizer("U-01")
         self.assertFalse(any(event["uid"] == "U-01" for event in _sim.events))
-
-    def test_get_neighbors_and_jarvis_message_are_available(self):
-        neighbours = get_neighbors()
-        self.assertIn("U-01", neighbours)
-        sample = {
-            "pair": ["U-01", "U-02"],
-            "risk": 0.80,
-            "severity": "Critical",
-        }
-        self.assertIn("CRITICAL", jarvis_message(sample))
 
 
 if __name__ == "__main__":

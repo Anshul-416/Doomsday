@@ -1,169 +1,72 @@
-"""Isolation Forest anomaly detection with the shared live scoring contract."""
-
-from pathlib import Path
-
+"""
+models.py - B owns this.
+Isolation Forest anomaly detector. Exposes score_tick(readings) from the contract.
+The model is trained automatically from data.csv the first time this file is imported.
+"""
+import os
 import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import IsolationForest
-from sklearn.metrics import precision_recall_curve
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
+from features import FeatureBuilder, build_training_matrix, robust_center_scale
 
-from features import (
-    FEATURE_COLUMNS,
-    RollingFeatureBuilder,
-    build_batch_features,
-    healthy_training_mask,
-)
-
-ROOT = Path(__file__).resolve().parent
-DATA_PATH = ROOT / "data.csv"
-MODEL_PATH = ROOT / "models" / "isolation_forest.joblib"
-WINDOW = 5
-EMA_ALPHA = 0.35
-CALIBRATION_SCALE_FLOOR = 0.015
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_PATH = os.path.join(BASE_DIR, "data.csv")
+MODEL_PATH = os.path.join(BASE_DIR, "models", "iforest.joblib")
+EMA_ALPHA = 0.5   # smoothing of the stability score (higher = reacts faster, flickers more)
 
 
-def _ensure_training_data(path: Path) -> None:
-    """Require the team's labelled CSV; do not silently substitute another dataset."""
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Required training dataset not found: {path}. "
-            "Download the team's data.csv and place it in the repository root."
-        )
+def train(save=True):
+    if not os.path.exists(DATA_PATH):
+        from simulator import generate_csv
+        generate_csv(DATA_PATH)
+    df = pd.read_csv(DATA_PATH)
+    center, scale = robust_center_scale(df)
+    X, labels = build_training_matrix(df, center, scale)
+
+    forest = IsolationForest(n_estimators=200, random_state=0, n_jobs=-1)
+    forest.fit(X)                      # unsupervised: labels are NOT used for fitting
+    raw = -forest.score_samples(X)     # higher = more anomalous
+
+    # Calibrate raw -> 0..1 so that 0.5 is a sensible alert line:
+    # 0 = typical healthy score, 1 = typical anomalous score (labels used only here)
+    lo = float(np.percentile(raw[labels == 0], 90))
+    hi = float(np.percentile(raw[labels == 1], 50)) if labels.sum() else float(np.percentile(raw, 99.5))
+    bundle = {"forest": forest, "center": center, "scale": scale, "lo": lo, "hi": hi}
+    if save:
+        os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
+        joblib.dump(bundle, MODEL_PATH)
+    return bundle
 
 
-def train_model(data_path: Path = DATA_PATH, model_path: Path = MODEL_PATH) -> dict:
-    """Train on healthy engineered rows and save the detector plus its calibration."""
-    _ensure_training_data(data_path)
-    data = pd.read_csv(data_path)
-
-    if "label" not in data.columns:
-        raise ValueError("data.csv must contain a 'label' column (0=normal, 1=anomaly).")
-
-    feature_frame, baselines = build_batch_features(data, window=WINDOW)
-    clean_mask = healthy_training_mask(data, window=WINDOW)
-    healthy_features = feature_frame.loc[clean_mask, FEATURE_COLUMNS]
-
-    if len(healthy_features) < 100:
-        raise ValueError("At least 100 uncontaminated healthy rows are required.")
-
-    detector = make_pipeline(
-        StandardScaler(),
-        IsolationForest(
-            n_estimators=160,
-            contamination=0.02,
-            random_state=42,
-            n_jobs=-1,
-        ),
-    )
-    detector.fit(healthy_features)
-
-    # The Isolation Forest learns from healthy rows only. Labels are used only
-    # to calibrate its continuous score to the simulator's known synthetic events.
-    all_decisions = detector.decision_function(feature_frame[FEATURE_COLUMNS])
-    labels = data["label"].astype(int).to_numpy()
-    precision, recall, thresholds = precision_recall_curve(labels, -all_decisions)
-    f1_values = 2 * precision[:-1] * recall[:-1] / np.maximum(
-        precision[:-1] + recall[:-1], 1e-9
-    )
-
-    if len(thresholds):
-        # Prefer a more precise threshold when its F1 is within 0.005 of the best.
-        near_best = np.flatnonzero(f1_values >= float(np.max(f1_values)) - 0.005)
-        best_index = int(near_best[np.argmax(precision[near_best])])
-        decision_threshold = -float(thresholds[best_index])
-    else:
-        decision_threshold = 0.0
-
-    # The sigmoid is centred on this threshold: anomaly > 0.5 means anomalous.
-    distance = np.abs(all_decisions - decision_threshold)
-    scale = max(
-        float(np.percentile(distance, 50)) * 0.4,
-        CALIBRATION_SCALE_FLOOR,
-    )
-
-    artifact = {
-        "artifact_version": 2,
-        "detector": detector,
-        "baselines": baselines,
-        "feature_columns": FEATURE_COLUMNS,
-        "window": WINDOW,
-        "decision_threshold": decision_threshold,
-        "anomaly_scale": scale,
-    }
-
-    model_path.parent.mkdir(parents=True, exist_ok=True)
-    joblib.dump(artifact, model_path)
-    return artifact
+_bundle = joblib.load(MODEL_PATH) if os.path.exists(MODEL_PATH) else train()
+_builder = FeatureBuilder(_bundle["center"], _bundle["scale"])
+_ema = {}   # universe_id -> smoothed stability
 
 
-def _load_or_train() -> dict:
-    if MODEL_PATH.exists():
-        try:
-            artifact = joblib.load(MODEL_PATH)
-            required_keys = {
-                "artifact_version",
-                "detector",
-                "baselines",
-                "feature_columns",
-                "window",
-                "decision_threshold",
-                "anomaly_scale",
-            }
-            if (
-                required_keys.issubset(artifact)
-                and artifact.get("feature_columns") == FEATURE_COLUMNS
-            ):
-                return artifact
-        except (OSError, ValueError, KeyError, EOFError):
-            pass
+def score_tick(readings):
+    """readings: list of dicts from simulator.next_tick()
+    returns {"U-01": {"stability": 0-100, "anomaly": 0-1}, ...}"""
+    X = np.array([_builder.update(r) for r in readings])
+    raw = -_bundle["forest"].score_samples(X)
+    anomaly = np.clip((raw - _bundle["lo"]) / (_bundle["hi"] - _bundle["lo"]), 0, 1)
 
-    return train_model()
+    out = {}
+    for r, a in zip(readings, anomaly):
+        uid = r["universe_id"]
+        stability = 100 * (1 - float(a))
+        _ema[uid] = stability if uid not in _ema else EMA_ALPHA * stability + (1 - EMA_ALPHA) * _ema[uid]
+        out[uid] = {"stability": round(_ema[uid], 2), "anomaly": round(float(a), 4)}
+    return out
 
 
-# Load the trained model at import time; train automatically if no compatible model exists.
-_ARTIFACT = _load_or_train()
-_DETECTOR = _ARTIFACT["detector"]
-_LIVE_FEATURES = RollingFeatureBuilder(
-    _ARTIFACT["baselines"],
-    window=_ARTIFACT["window"],
-)
-_ANOMALY_SCALE = float(_ARTIFACT["anomaly_scale"])
-_DECISION_THRESHOLD = float(_ARTIFACT["decision_threshold"])
-_PREVIOUS_STABILITY = {}
-
-
-def reset_scoring_state() -> None:
-    """Clear rolling history and EMA state before a fresh evaluation or demo."""
-    _LIVE_FEATURES.reset()
-    _PREVIOUS_STABILITY.clear()
-
-
-def score_tick(readings: list[dict]) -> dict:
-    """Return {uid: {stability: 0-100, anomaly: 0-1}} for one live tick."""
-    if not readings:
-        return {}
-
-    feature_frame = _LIVE_FEATURES.transform_tick(readings)
-    decisions = _DETECTOR.decision_function(feature_frame[FEATURE_COLUMNS])
-    centred_scores = (_DECISION_THRESHOLD - decisions) / _ANOMALY_SCALE
-    anomaly_values = 1.0 / (
-        1.0 + np.exp(-np.clip(centred_scores, -60, 60))
-    )
-
-    scores = {}
-    for reading, anomaly in zip(readings, anomaly_values):
-        uid = str(reading["universe_id"])
-        raw_stability = 100.0 * (1.0 - float(anomaly))
-        previous = _PREVIOUS_STABILITY.get(uid, raw_stability)
-        stability = EMA_ALPHA * raw_stability + (1.0 - EMA_ALPHA) * previous
-        _PREVIOUS_STABILITY[uid] = stability
-
-        scores[uid] = {
-            "stability": round(float(np.clip(stability, 0, 100)), 2),
-            "anomaly": round(float(anomaly), 3),
-        }
-
-    return scores
+if __name__ == "__main__":
+    import simulator
+    sim = simulator.Simulator(seed=42, random_events=False)
+    for _ in range(10):
+        s = score_tick(sim.next_tick())
+    print("calm   U-05:", s["U-05"])
+    sim.trigger_collision("U-05")
+    for _ in range(4):
+        s = score_tick(sim.next_tick())
+    print("hit    U-05:", s["U-05"])
