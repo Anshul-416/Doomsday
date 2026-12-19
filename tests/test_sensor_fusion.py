@@ -41,6 +41,31 @@ class SensorFusionTests(unittest.TestCase):
         for feature, (_, std) in BASELINE.items():
             self.assertLess(abs(result[feature] - changed[feature]), std * 0.2)
 
+    def test_automatic_fault_appears_at_scheduled_tick(self):
+        fusion = SensorFusion(seed=23, auto_faults=True, auto_interval=(1, 1))
+        readings = [
+            self.make_reading(tick=1),
+            {**self.make_reading(tick=1), "universe_id": "U-02"},
+        ]
+
+        _, diagnostics = fusion.fuse(readings)
+        flagged = [
+            (uid, detail) for uid, detail in diagnostics.items()
+            if detail["unreliable_sources"]
+        ]
+
+        self.assertEqual(len(flagged), 1)
+        self.assertEqual(flagged[0][1]["fault_origin"], "automatic")
+        self.assertEqual(len(flagged[0][1]["unreliable_sources"]), 1)
+
+    def test_repair_clears_automatic_fault_metadata(self):
+        fusion = SensorFusion(seed=29, auto_faults=False)
+        fault = fusion.inject_conflict("U-01", current_tick=0, duration=5)
+        self.assertEqual(fault["origin"], "manual")
+        cleared = fusion.clear_conflict("U-01")
+        self.assertEqual(cleared["source"], "FEED-C")
+        self.assertIsNone(fusion.clear_conflict("U-01"))
+
     def test_conflict_expires_after_configured_ticks(self):
         fusion = SensorFusion(seed=13)
         fusion.inject_conflict("U-01", current_tick=0, duration=1)

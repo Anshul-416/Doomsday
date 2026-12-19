@@ -1,9 +1,4 @@
-"""Three-feed telemetry fusion and deliberate sensor-fault injection.
-
-A single corrupted feed is rejected by median fusion while the remaining
-feeds preserve the underlying signal. Feed disagreement is exposed separately
-from physical anomaly scores so uncertainty is not mistaken for a threat.
-"""
+"""Three-feed telemetry fusion with automatic and manual source-fault simulation."""
 import numpy as np
 
 from simulator import BASELINE, DIRECTION
@@ -13,34 +8,94 @@ FAULT_SOURCE = "FEED-C"
 OUTLIER_THRESHOLD = 3.5
 FAULT_SIGMA = 8.0
 SOURCE_NOISE_FRACTION = 0.04
+DEFAULT_AUTO_INTERVAL = (45, 90)  # ticks; at 1 second/tick, about once per 45–90 seconds
+DEFAULT_AUTO_DURATION = (12, 20)
 
 
 class SensorFusion:
-    def __init__(self, seed=20261219):
+    def __init__(
+        self,
+        seed=20261219,
+        auto_faults=True,
+        auto_interval=DEFAULT_AUTO_INTERVAL,
+        auto_duration=DEFAULT_AUTO_DURATION,
+    ):
         self.rng = np.random.default_rng(seed)
         self.faults = {}
+        self.auto_faults = bool(auto_faults)
+        self.auto_interval = auto_interval
+        self.auto_duration = auto_duration
+        self.next_auto_tick = self._next_interval()
 
-    def inject_conflict(self, universe_id, current_tick, duration=15):
+    def _next_interval(self):
+        low, high = self.auto_interval
+        return int(self.rng.integers(int(low), int(high) + 1))
+
+    def inject_conflict(
+        self, universe_id, current_tick, duration=15,
+        source=FAULT_SOURCE, origin="manual"
+    ):
         """Make one monitoring feed contradict the other two for a fixed duration."""
+        if source not in SOURCES:
+            raise ValueError(f"Unknown telemetry source: {source}")
         self.faults[universe_id] = {
-            "source": FAULT_SOURCE,
+            "source": source,
+            "origin": origin,
             "start_tick": int(current_tick) + 1,
             "end_tick": int(current_tick) + int(duration),
         }
         return dict(self.faults[universe_id])
 
     def clear_conflict(self, universe_id):
-        """Clear a deliberately injected monitoring-feed fault."""
-        self.faults.pop(universe_id, None)
+        """Clear an active or scheduled fault and return its metadata."""
+        return self.faults.pop(universe_id, None)
+
+    def _maybe_inject_automatic_fault(self, readings, tick):
+        if not self.auto_faults or tick < self.next_auto_tick:
+            return
+
+        active = {
+            uid for uid, fault in self.faults.items()
+            if fault["start_tick"] <= tick <= fault["end_tick"]
+        }
+        candidates = [
+            row["universe_id"] for row in readings
+            if row["universe_id"] not in active
+        ]
+        if candidates and not active:
+            uid = str(self.rng.choice(candidates))
+            source = str(self.rng.choice(SOURCES))
+            low, high = self.auto_duration
+            duration = int(self.rng.integers(int(low), int(high) + 1))
+            self.inject_conflict(
+                uid,
+                current_tick=int(tick) - 1,
+                duration=duration,
+                source=source,
+                origin="automatic",
+            )
+
+        # Schedule the next opportunity from this tick. This prevents repeated
+        # faults on consecutive ticks and keeps automatic events occasional.
+        self.next_auto_tick = int(tick) + self._next_interval()
 
     def fuse(self, readings):
         """Return median-fused readings and per-universe feed-quality diagnostics."""
+        if not readings:
+            return [], {}
+
+        tick = int(readings[0].get("t", 0))
+        for uid, fault in list(self.faults.items()):
+            if int(fault["end_tick"]) < tick:
+                self.faults.pop(uid, None)
+
+        self._maybe_inject_automatic_fault(readings, tick)
+
         fused_readings = []
         diagnostics = {}
 
         for reading in readings:
             uid = reading["universe_id"]
-            tick = int(reading.get("t", 0))
             fault = self.faults.get(uid)
             fault_active = bool(
                 fault
@@ -50,7 +105,7 @@ class SensorFusion:
             source_rows = {}
             for source in SOURCES:
                 row = {}
-                for feature, (baseline_mean, baseline_std) in BASELINE.items():
+                for feature, (_, baseline_std) in BASELINE.items():
                     value = float(reading[feature])
                     value += self.rng.normal(0.0, baseline_std * SOURCE_NOISE_FRACTION)
                     if fault_active and source == fault["source"]:
@@ -64,8 +119,8 @@ class SensorFusion:
                     float(np.median([source_rows[s][feature] for s in SOURCES])), 5
                 )
 
-            # A feed is an outlier if any of its sensor channels is far from the
-            # cross-feed median, measured in that sensor's normal standard units.
+            # Flag a source when one or more channels disagree strongly with
+            # the cross-feed median, measured in normal sensor-standard units.
             source_deviation = {}
             for source in SOURCES:
                 source_deviation[source] = max(
@@ -80,6 +135,7 @@ class SensorFusion:
             ]
             trusted = [source for source in SOURCES if source not in unreliable]
             quality = 100.0 * len(trusted) / len(SOURCES)
+            flagged_fault = fault if fault_active and fault["source"] in unreliable else None
 
             fused_readings.append(fused)
             diagnostics[uid] = {
@@ -91,6 +147,8 @@ class SensorFusion:
                     source: round(value, 2)
                     for source, value in source_deviation.items()
                 },
+                "fault_origin": flagged_fault["origin"] if flagged_fault else None,
+                "fault_end_tick": flagged_fault["end_tick"] if flagged_fault else None,
             }
 
         return fused_readings, diagnostics

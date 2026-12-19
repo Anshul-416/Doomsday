@@ -91,3 +91,20 @@ the disagreement. Use **Inject Anomaly** to demonstrate a genuine change that
 is shared by all feeds: agreement stays high while the fused telemetry becomes
 abnormal. This makes the distinction between unreliable measurement and
 genuine system instability visible in the same demo.
+
+## Automatic and manual unreliable-feed handling
+
+Each universe is observed through three simulated telemetry feeds. The fusion
+layer uses per-sensor median fusion and flags a feed when its disagreement with
+the cross-feed median exceeds 3.5 normal sensor-standard units.
+
+Automatic single-feed faults are enabled by default and occur at randomized
+intervals of 45–90 simulation ticks. Each fault lasts 12–20 ticks unless an
+operator repairs it earlier. Set `STARK_AUTO_CORRUPTION=0` to disable automatic
+fault injection for deterministic tests or a quiet run.
+
+The dashboard's **Possible Unreliable Readings** panel lists affected universes.
+Select a listed universe and choose **Repair Feed** (or press R) to clear only
+the faulty telemetry source. The separate **Stabilize** action remains for
+physical simulated instability. **Corrupt Feed** (F) is retained for deliberate
+manual demonstrations.

@@ -38,7 +38,9 @@ MAX_ANOMALY_ALERTS = 10      # anomaly alerts per tick that go into the feed
 
 # The live simulator is the same object collision.py builds its graph from.
 sim = simulator._sim
-fusion = SensorFusion()
+fusion = SensorFusion(
+    auto_faults=os.getenv("STARK_AUTO_CORRUPTION", "1") == "1"
+)
 if os.getenv("STARK_QUIET") == "1":
     sim.random_events = False
 
@@ -151,6 +153,18 @@ def advance_simulation() -> dict:
             ),
         })
 
+    unreliable_readings = [
+        {
+            "universe_id": record["universe_id"],
+            "unreliable_sources": record["unreliable_sources"],
+            "data_quality": record["data_quality"],
+            "max_source_deviation": record["max_source_deviation"],
+            "origin": feed_diagnostics[record["universe_id"]]["fault_origin"] or "detected",
+            "end_tick": feed_diagnostics[record["universe_id"]]["fault_end_tick"],
+        }
+        for record in unreliable_records
+    ]
+
     alert_history.extend(a for a in current_alerts if a["severity"] in ("Warning", "Critical"))
 
     # J.A.R.V.I.S. briefing: the most urgent collision alert, or a calm status line
@@ -190,6 +204,7 @@ def advance_simulation() -> dict:
         "edges": EDGES,
         "collision_risks": collision_risks[:25],
         "alerts": current_alerts,
+        "unreliable_readings": unreliable_readings,
         "briefing": briefing,
         "briefing_severity": briefing_severity,
     }
@@ -298,6 +313,20 @@ async def corrupt_feed(universe_id: str):
         "universe_id": uid,
         "source": fault["source"],
         "duration_ticks": 15,
+    }
+
+
+@app.post("/api/simulate/repair/{universe_id}")
+async def repair_feed(universe_id: str):
+    uid = _check_universe(universe_id)
+    fault = fusion.clear_conflict(uid)
+    if fault is None:
+        return {"status": "no active feed fault", "universe_id": uid}
+    return {
+        "status": "feed repaired",
+        "universe_id": uid,
+        "source": fault["source"],
+        "origin": fault["origin"],
     }
 
 
