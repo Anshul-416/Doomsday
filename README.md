@@ -99,7 +99,7 @@ layer uses per-sensor median fusion and flags a feed when its disagreement with
 the cross-feed median exceeds 3.5 normal sensor-standard units.
 
 Automatic single-feed faults are enabled by default and occur at randomized
-intervals of 45–90 simulation ticks. Once detected, a faulty feed remains
+intervals of 20–30 simulation ticks. Once detected, a faulty feed remains
 flagged and its outlier reading is rejected until an operator repairs it.
 Set `STARK_AUTO_CORRUPTION=0` to disable automatic fault injection for
 deterministic tests or a quiet run.

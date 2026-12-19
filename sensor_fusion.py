@@ -8,7 +8,7 @@ FAULT_SOURCE = "FEED-C"
 OUTLIER_THRESHOLD = 3.5
 FAULT_SIGMA = 8.0
 SOURCE_NOISE_FRACTION = 0.04
-DEFAULT_AUTO_INTERVAL = (45, 90)  # ticks; at 1 second/tick, about once per 45–90 seconds
+DEFAULT_AUTO_INTERVAL = (20, 30)  # ticks; at 1 second/tick, about once per 20–30 seconds
 
 
 class SensorFusion:
