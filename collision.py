@@ -1,244 +1,190 @@
-"""NetworkX proximity graph, collision-risk alerts, and stabilization helpers.
+"""
+collision.py  --  Person C (ML 2)
 
-This module preserves the shared team contract:
-    assess_risk(scores) -> {"alerts": [{"pair", "risk", "severity"}]}
-    apply_stabilizer(uid) -> None
+Turns per-universe stability scores (from B) into collision-risk alerts
+for pairs of neighbouring universes, and provides the demo "Stabilize" action.
 
-It also exposes get_neighbors(), jarvis_message(), and what_if_stabilize().
+Public functions (match schemas.py):
+    assess_risk(scores)    -> {"alerts": [{"pair", "risk", "severity"}, ...]}
+    apply_stabilizer(uid)  -> None
+    get_neighbors()        -> {"U-01": ["U-02", ...], ...}
+Extra helper:
+    jarvis_message(alert)  -> str   (template-based J.A.R.V.I.S. text)
 """
 
 import math
+
 import networkx as nx
 
-from schemas import NEIGHBOR_RADIUS, N_UNIVERSES
-from simulator import _sim
+import simulator
 
-# Tune these constants without changing the API.
-WATCH_T = 0.25
-WARNING_T = 0.50
-CRITICAL_T = 0.75
+UNIVERSE_IDS = list(simulator._sim.ids)   # same 30 universes the simulator produces
 
-W_STABILITY = 0.70
-W_ANOMALY = 0.30
-EARLY_WARNING_BOOST = 1.50
+# ----------------------------------------------------------------------
+# Tunable settings (change these while tuning the demo, nothing else)
+# ----------------------------------------------------------------------
+NEIGHBORS_PER_NODE = 3    # each universe links to its 3 nearest universes
 
-STABILIZER_STRENGTH = 0.85
-STABILIZER_DECAY = 0.97
+WATCH_T = 0.25            # risk >= this  -> Watch
+WARNING_T = 0.45          # risk >= this  -> Warning
+CRITICAL_T = 0.65         # risk >= this  -> Critical
 
+W_STABILITY = 0.7         # weight of (100 - stability) in instability
+W_ANOMALY = 0.3           # weight of B's anomaly score in instability
 
-def _build_graph(positions):
-    """Create an undirected proximity graph from simulator coordinates."""
-    graph = nx.Graph()
-    for uid, point in positions.items():
-        graph.add_node(uid, pos=tuple(point))
-
-    ids = list(positions)
-    for index, uid_a in enumerate(ids):
-        for uid_b in ids[index + 1:]:
-            distance = math.dist(positions[uid_a], positions[uid_b])
-            if distance < NEIGHBOR_RADIUS:
-                closeness = max(0.0, 1.0 - distance / NEIGHBOR_RADIUS)
-                graph.add_edge(
-                    uid_a,
-                    uid_b,
-                    distance=distance,
-                    proximity=closeness,
-                    weight=closeness,
-                )
-    return graph
+STABILIZER_STRENGTH = 0.85   # 0.85 -> up to 85% less instability at full boost
+STABILIZER_DECAY = 0.97      # boost shrinks 3% each tick, so effect fades slowly
 
 
-# This graph uses the same positions as the live simulator.
-GRAPH = _build_graph(_sim.get_positions())
-_PREVIOUS_ANOMALY = {uid: 0.0 for uid in GRAPH.nodes}
-_stabilized = {}
+# ----------------------------------------------------------------------
+# Proximity graph (built once, at import time)
+# ----------------------------------------------------------------------
+def _build_graph() -> nx.Graph:
+    # use the simulator's own positions so the risk graph matches who is
+    # really a neighbour (collisions in simulator.py spread to these universes)
+    pos = {uid: tuple(p) for uid, p in simulator._sim.get_positions().items()}
+
+    g = nx.Graph()
+    for uid, p in pos.items():
+        g.add_node(uid, pos=p)
+
+    def dist(a, b):
+        return math.dist(pos[a], pos[b])
+
+    # connect every universe to its k nearest universes
+    edges = {}
+    for uid in UNIVERSE_IDS:
+        nearest = sorted((o for o in UNIVERSE_IDS if o != uid),
+                         key=lambda o: dist(uid, o))[:NEIGHBORS_PER_NODE]
+        for o in nearest:
+            edges[tuple(sorted((uid, o)))] = dist(uid, o)
+
+    # proximity: 1.0 = touching, closer to 0 = far apart (but still linked)
+    max_d = max(edges.values())
+    for (a, b), d in edges.items():
+        proximity = 1.0 - 0.6 * (d / max_d)      # range roughly 0.4 .. 1.0
+        g.add_edge(a, b, proximity=round(proximity, 3))
+    return g
 
 
-def rebuild_graph(positions=None):
-    """Refresh the graph for an isolated simulator used in evaluation."""
-    if positions is None:
-        positions = _sim.get_positions()
+G = _build_graph()
 
-    replacement = _build_graph(positions)
-
-    # Mutate in place so modules that imported GRAPH keep the same reference.
-    GRAPH.clear()
-    GRAPH.add_nodes_from(replacement.nodes(data=True))
-    GRAPH.add_edges_from(replacement.edges(data=True))
-
-    _PREVIOUS_ANOMALY.clear()
-    _PREVIOUS_ANOMALY.update({uid: 0.0 for uid in GRAPH.nodes})
-    _stabilized.clear()
-    return GRAPH
+# uid -> remaining stabilizer boost (1.0 = just pressed, fades toward 0)
+_stabilized: dict = {}
 
 
-def reset_risk_history():
-    """Clear rising-anomaly and stabilizer history before a new run."""
-    for uid in _PREVIOUS_ANOMALY:
-        _PREVIOUS_ANOMALY[uid] = 0.0
-    _stabilized.clear()
-
-
-def _instability(uid, scores):
-    """Combine inverse stability and anomaly score into a 0–1 instability."""
-    reading = scores[uid]
-    stability = float(reading.get("stability", 100.0))
-    anomaly = float(reading.get("anomaly", 0.0))
-
-    base = (
-        W_STABILITY * (100.0 - stability) / 100.0
-        + W_ANOMALY * anomaly
-    )
+# ----------------------------------------------------------------------
+# Helpers
+# ----------------------------------------------------------------------
+def _instability(uid: str, scores: dict) -> float:
+    """0 (perfectly stable) .. 1 (about to collapse), after stabilizer effect."""
+    s = scores[uid]
+    base = (W_STABILITY * (100.0 - s["stability"]) / 100.0
+            + W_ANOMALY * s["anomaly"])
     base = min(max(base, 0.0), 1.0)
-
     boost = _stabilized.get(uid, 0.0)
     return base * (1.0 - STABILIZER_STRENGTH * boost)
 
 
-def _tier(risk):
+def _tier(risk: float):
     if risk >= CRITICAL_T:
         return "Critical"
     if risk >= WARNING_T:
         return "Warning"
     if risk >= WATCH_T:
         return "Watch"
-    return "Normal"
+    return None
 
 
-def _pair_risks(scores, update_history=False):
-    """Calculate continuous risk for every connected pair, including sub-threshold risk."""
-    anomaly_now = {
-        uid: float(scores.get(uid, {}).get("anomaly", 0.0))
-        for uid in GRAPH.nodes
-    }
-    instability = {
-        uid: _instability(uid, scores)
-        for uid in GRAPH.nodes
-        if uid in scores
-    }
+# ----------------------------------------------------------------------
+# Public API
+# ----------------------------------------------------------------------
+def assess_risk(scores: dict) -> dict:
+    """
+    scores: {"U-01": {"stability": 63.2, "anomaly": 0.81}, ...}
+    returns: {"alerts": [{"pair": ["U-01","U-07"], "risk": 0.74,
+                          "severity": "Warning"}, ...]}  sorted by risk desc
+    """
+    inst = {uid: _instability(uid, scores) for uid in G.nodes if uid in scores}
 
-    rows = []
-    for uid_a, uid_b, edge in GRAPH.edges(data=True):
-        if uid_a not in instability or uid_b not in instability:
+    alerts = []
+    for a, b, data in G.edges(data=True):
+        if a not in inst or b not in inst:
             continue
+        # geometric mean: high only when BOTH universes are unstable,
+        # then scaled by how close they are
+        risk = data["proximity"] * math.sqrt(inst[a] * inst[b])
+        severity = _tier(risk)
+        if severity:
+            alerts.append({"pair": [a, b],
+                           "risk": round(risk, 2),
+                           "severity": severity})
 
-        a = instability[uid_a]
-        b = instability[uid_b]
-        closeness = float(edge["proximity"])
-
-        # Pair risk is high when both nearby universes are unstable.
-        base_risk = closeness * a * b
-
-        # A rapidly rising anomaly in either universe is an early-warning signal.
-        rise_a = max(0.0, anomaly_now[uid_a] - _PREVIOUS_ANOMALY.get(uid_a, 0.0))
-        rise_b = max(0.0, anomaly_now[uid_b] - _PREVIOUS_ANOMALY.get(uid_b, 0.0))
-        early_warning = EARLY_WARNING_BOOST * closeness * max(
-            rise_a * math.sqrt(a),
-            rise_b * math.sqrt(b),
-        )
-
-        risk = min(1.0, max(0.0, base_risk + early_warning))
-        rows.append({
-            "pair": [uid_a, uid_b],
-            "risk": risk,
-            "severity": _tier(risk),
-        })
-
-    if update_history:
-        _PREVIOUS_ANOMALY.update(anomaly_now)
-
-    rows.sort(key=lambda item: item["risk"], reverse=True)
-    return rows
-
-
-def assess_risk(scores):
-    """Return Watch, Warning, and Critical alerts sorted by descending risk."""
-    rows = _pair_risks(scores, update_history=True)
-    alerts = [
-        {
-            "pair": row["pair"],
-            "risk": round(row["risk"], 3),
-            "severity": row["severity"],
-        }
-        for row in rows
-        if row["severity"] != "Normal"
-    ]
-
-    # Stabilizer influence fades over time.
+    # stabilizer effect fades a little every tick
     for uid in list(_stabilized):
         _stabilized[uid] *= STABILIZER_DECAY
         if _stabilized[uid] < 0.05:
             del _stabilized[uid]
 
+    alerts.sort(key=lambda x: -x["risk"])
     return {"alerts": alerts}
 
 
-def what_if_stabilize(uid, scores):
-    """Compare the maximum connected-pair risk before/after stabilizing uid."""
-    if uid not in GRAPH:
-        raise ValueError(f"Unknown universe: {uid}")
-    if uid not in scores:
-        raise ValueError(f"Scores do not contain universe: {uid}")
-
-    before_rows = _pair_risks(scores, update_history=False)
-    before = max(
-        (row["risk"] for row in before_rows if uid in row["pair"]),
-        default=0.0,
-    )
-
-    adjusted = {key: dict(value) for key, value in scores.items()}
-    adjusted[uid]["stability"] = 100.0
-    adjusted[uid]["anomaly"] = 0.0
-
-    after_rows = _pair_risks(adjusted, update_history=False)
-    after = max(
-        (row["risk"] for row in after_rows if uid in row["pair"]),
-        default=0.0,
-    )
-
-    return {
-        "universe_id": uid,
-        "risk_before": round(before, 6),
-        "risk_after": round(after, 6),
-    }
-
-
-def apply_stabilizer(uid):
-    """Cancel active simulator events and apply a short-lived stabilizer boost."""
-    if uid not in GRAPH:
-        raise ValueError(f"Unknown universe: {uid}")
-
-    _sim.stabilize(uid)
+def apply_stabilizer(uid: str) -> None:
+    """Demo button: stabilize universe uid and (partly) its neighbours."""
+    if uid not in G:
+        return
     _stabilized[uid] = 1.0
-    for neighbour in GRAPH.neighbors(uid):
-        _stabilized[neighbour] = max(_stabilized.get(neighbour, 0.0), 0.5)
+    for n in G.neighbors(uid):
+        _stabilized[n] = max(_stabilized.get(n, 0.0), 0.5)
+
+    # also cancel the injected anomaly in the live simulator (uid + its neighbours),
+    # so the telemetry and the stability scores really recover
+    simulator.stabilize(uid)
+    for n in simulator._sim.get_neighbors(uid):
+        simulator.stabilize(n)
 
 
-def get_neighbors():
-    """Return the graph adjacency list for the dashboard."""
-    return {
-        uid: sorted(GRAPH.neighbors(uid))
-        for uid in GRAPH.nodes
-    }
+def get_neighbors() -> dict:
+    """Graph for D to draw: {"U-01": ["U-05", "U-09", ...], ...}"""
+    return {uid: sorted(G.neighbors(uid)) for uid in UNIVERSE_IDS}
 
 
-def jarvis_message(alert):
-    """Return a concise J.A.R.V.I.S.-style message for an alert."""
-    uid_a, uid_b = alert["pair"]
-    percent = int(round(float(alert["risk"]) * 100))
-    severity = alert["severity"]
+def jarvis_message(alert: dict) -> str:
+    """Template J.A.R.V.I.S. text. Swap for an LLM later if time is left."""
+    a, b = alert["pair"]
+    pct = int(alert["risk"] * 100)
+    sev = alert["severity"]
+    if sev == "Critical":
+        return (f"Sir, CRITICAL: universes {a} and {b} are on a collision "
+                f"course ({pct}% risk). Recommend immediate stabilization.")
+    if sev == "Warning":
+        return (f"Sir, warning: instability between {a} and {b} is rising "
+                f"({pct}% risk). Preparing countermeasures.")
+    return f"Sir, watch advisory: minor drift detected between {a} and {b} ({pct}% risk)."
 
-    if severity == "Critical":
-        return (
-            f"Sir, CRITICAL: universes {uid_a} and {uid_b} are on a collision "
-            f"course ({percent}% estimated risk). Recommend immediate stabilisation."
-        )
-    if severity == "Warning":
-        return (
-            f"Sir, warning: instability between {uid_a} and {uid_b} is rising "
-            f"({percent}% estimated risk). Preparing countermeasures."
-        )
-    return (
-        f"Sir, watch advisory: minor drift detected between {uid_a} and {uid_b} "
-        f"({percent}% estimated risk)."
-    )
+
+# ----------------------------------------------------------------------
+# Quick self-test with mock scores:  python collision.py
+# ----------------------------------------------------------------------
+if __name__ == "__main__":
+    # all healthy
+    healthy = {u: {"stability": 90.0, "anomaly": 0.05} for u in UNIVERSE_IDS}
+    print("Healthy:", assess_risk(healthy))
+
+    # collapse U-05 and spill instability onto its neighbours
+    bad = dict(healthy)
+    bad["U-05"] = {"stability": 5.0, "anomaly": 0.97}
+    for n in get_neighbors()["U-05"]:
+        bad[n] = {"stability": 20.0, "anomaly": 0.8}
+
+    print("\nCollision at U-05:")
+    for al in assess_risk(bad)["alerts"][:5]:
+        print(" ", al, "->", jarvis_message(al))
+
+    print("\nAfter Stabilize on U-05:")
+    apply_stabilizer("U-05")
+    for _ in range(3):
+        res = assess_risk(bad)
+    print(" top alert now:", res["alerts"][0] if res["alerts"] else "none")
+    print("\nNeighbors of U-05:", get_neighbors()["U-05"])
