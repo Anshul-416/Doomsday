@@ -1,105 +1,82 @@
-# Stark Protocol — Multiverse Stability Monitor
+# Stark Protocol — Reality Under Threat
 
-A hackathon proof of concept for monitoring simulated universes, detecting unstable behaviour, estimating collision risk between nearby universes, and raising alerts.
+A hackathon proof of concept for monitoring simulated universes, detecting anomalies, estimating collision risk, and supporting prevention.
 
-## What is implemented
+## Shared technical contract
 
-- Deterministic simulator for 50 universes with five telemetry signals.
-- A transparent 0–100 stability score.
-- An Isolation Forest anomaly detector trained on simulated baseline telemetry.
-- A proximity-based collision-risk model.
-- FastAPI endpoints and a WebSocket stream.
-- A browser dashboard with a live universe map, stability trend, alert feed, and anomaly-injection control.
-- An evaluation script that compares model predictions with known synthetic anomalies.
+The repository follows the interface supplied for the team:
 
-**Important:** this is a synthetic simulation. The collision score is a proof-of-concept risk heuristic, not a validated physical prediction of real universes.
+- 30 simulated universes.
+- Telemetry fields: energy, flux, curvature, entropy, and boundary.
+- Neighbour radius: 3.0 simulation units.
+- Severity tiers: Normal, Watch, Warning, Critical.
+- Simulator: next_tick() -> list of readings.
+- ML: score_tick(readings) -> per-universe stability and anomaly scores.
+- Collision module: assess_risk(scores) and apply_stabilizer(uid).
 
-## Project structure
+Keep these names and signatures stable so the four team workstreams integrate cleanly.
 
-\`\`\`text
-Doomsday/
-├── schemas.py
-├── simulator.py
-├── features.py
-├── models.py
-├── collision.py
-├── main.py
-├── evaluate.py
-├── requirements.txt
-├── static/
-│   └── index.html
-├── data/
-│   └── .gitkeep
-└── tests/
-    └── test_core.py
-\`\`\`
+## Current implementation stage
+
+The shared schemas and simulator have been restored to the supplied contract. The ML workstream now includes:
+
+- Rolling mean and standard deviation over five ticks.
+- Per-universe z-scores against its healthy baseline.
+- One-step differences for all five telemetry signals.
+- Incremental per-universe feature history using deques.
+- Isolation Forest trained on uncontaminated healthy rolling-feature rows.
+- Normalised anomaly score from 0 to 1.
+- Exponential moving average for stability to reduce dashboard flicker.
+- Automatic model training and saving when no compatible model artifact exists.
+
+The collision, backend, dashboard, and end-to-end evaluation modules are the next integration stages. Do not use the earlier scaffold's main.py until those modules have been aligned to this contract.
 
 ## Setup
 
 Python 3.10 or newer is recommended.
 
-Create and activate a virtual environment, then install dependencies:
-
-\`\`\`bash
-python -m venv .venv
-\`\`\`
-
-Windows PowerShell:
+Create and activate a virtual environment:
 
 \`\`\`powershell
+python -m venv .venv
 .\\.venv\\Scripts\\Activate.ps1
 \`\`\`
 
-macOS / Linux:
+Install dependencies:
 
-\`\`\`bash
-source .venv/bin/activate
-\`\`\`
-
-Install the requirements:
-
-\`\`\`bash
+\`\`\`powershell
 python -m pip install -r requirements.txt
 \`\`\`
 
-## Run the application
+## Generate the training CSV
 
-From the repository root:
+The supplied data.csv was not included with the pasted source. If it is not present, the first import of models.py automatically generates a reproducible 18,000-row CSV (30 universes x 600 ticks) from simulator.py.
 
-\`\`\`bash
-uvicorn main:app --reload
+You can also generate it explicitly:
+
+\`\`\`powershell
+python simulator.py
 \`\`\`
 
-Open [http://127.0.0.1:8000](http://127.0.0.1:8000).
+The generated data.csv and trained joblib model are ignored by Git so each teammate can reproduce them locally.
 
-The dashboard connects to the WebSocket stream automatically. Use **Inject anomaly** to introduce a controlled disturbance into a selected universe and observe the stability, anomaly, and collision indicators respond.
+## Test the current ML stage
 
-## API
-
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | \`/api/health\` | Service health |
-| GET | \`/api/snapshot\` | Latest full monitoring snapshot |
-| GET | \`/api/universes\` | Latest universe readings and scores |
-| GET | \`/api/alerts\` | Latest alert list |
-| POST | \`/api/simulate/tick\` | Advance the simulation by one tick |
-| POST | \`/api/simulate/inject/{universe_id}\` | Inject an anomaly for a few ticks |
-| WS | \`/ws\` | Live snapshot stream |
-
-## Evaluate the prototype
-
-\`\`\`bash
-python evaluate.py
-\`\`\`
-
-This creates \`data/generated_data.csv\` and prints precision, recall, and F1 for synthetic anomaly detection. The generated CSV is intentionally not committed.
-
-## Run tests
-
-\`\`\`bash
+\`\`\`powershell
 python -m unittest discover -s tests -v
 \`\`\`
 
-## Team workflow
+To generate one live tick and score it:
 
-Use one branch per contributor and merge through pull requests. Keep the field names in \`schemas.py\` stable; coordinate before changing the shared telemetry contract.
+\`\`\`powershell
+python -c "from simulator import next_tick; from models import score_tick; print(score_tick(next_tick()))"
+\`\`\`
+
+## Team ownership
+
+- A: simulator.py and synthetic telemetry.
+- B: features.py, models.py, and evaluate.py.
+- C: collision.py.
+- D: main.py and static/index.html.
+
+The shared files in schemas.py define the contract. Announce any changes before modifying it.

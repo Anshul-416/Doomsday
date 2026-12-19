@@ -1,73 +1,83 @@
-"""Small smoke tests for the core simulation logic."""
+"""Smoke tests for the shared simulator and rolling-feature contract."""
 
 import unittest
 
-import pandas as pd
-
-from collision import assess_collision_risks
-from features import calculate_stability_scores
-from simulator import UniverseSimulator
+from features import FEATURE_COLUMNS, RollingFeatureBuilder, fit_healthy_baselines
+from schemas import FEATURES, N_UNIVERSES, NEIGHBOR_RADIUS
+from simulator import Simulator
 
 
-class CoreTests(unittest.TestCase):
-    def test_nominal_reading_has_high_stability(self):
-        frame = pd.DataFrame(
-            [
-                {
-                    "energy": 5.0,
-                    "flux": 1.0,
-                    "curvature": 1.0,
-                    "entropy": 3.0,
-                    "boundary_thickness": 0.8,
-                }
-            ]
-        )
-        self.assertEqual(float(calculate_stability_scores(frame).iloc[0]), 100.0)
+class SimulatorTests(unittest.TestCase):
+    def test_shared_contract_constants(self):
+        self.assertEqual(N_UNIVERSES, 30)
+        self.assertEqual(len(FEATURES), 5)
+        self.assertEqual(NEIGHBOR_RADIUS, 3.0)
 
-    def test_disturbed_reading_has_lower_stability(self):
-        frame = pd.DataFrame(
-            [
-                {
-                    "energy": 7.2,
-                    "flux": 3.5,
-                    "curvature": 2.1,
-                    "entropy": 5.2,
-                    "boundary_thickness": 1.3,
-                }
-            ]
-        )
-        self.assertLess(float(calculate_stability_scores(frame).iloc[0]), 50.0)
+    def test_next_tick_returns_one_reading_per_universe(self):
+        simulator = Simulator(random_events=False)
+        readings = simulator.next_tick()
 
-    def test_simulator_returns_fifty_universes(self):
-        readings = UniverseSimulator(seed=10).tick(inject_anomalies=False)
-        self.assertEqual(len(readings), 50)
-        self.assertEqual(readings[0]["universe_id"], "U-001")
+        self.assertEqual(len(readings), 30)
+        self.assertEqual(readings[0]["universe_id"], "U-01")
+        self.assertEqual(readings[0]["t"], 1)
+        self.assertTrue(set(FEATURES).issubset(readings[0]))
 
-    def test_injected_anomaly_is_labelled(self):
-        simulator = UniverseSimulator(seed=10)
-        simulator.inject_anomaly("U-001", ticks=1)
-        readings = simulator.tick(inject_anomalies=False)
-        first = next(item for item in readings if item["universe_id"] == "U-001")
-        self.assertTrue(first["ground_truth_anomaly"])
+    def test_collision_spreads_to_neighbours_after_three_ticks(self):
+        simulator = Simulator(seed=42, random_events=False)
+        simulator.trigger_collision("U-01")
+        neighbours = simulator.get_neighbors("U-01")
 
-    def test_nearby_unstable_pair_gets_collision_risk(self):
-        universes = [
-            {
-                "universe_id": "U-001",
-                "position_x": 0,
-                "position_y": 0,
-                "stability_score": 10,
-            },
-            {
-                "universe_id": "U-002",
-                "position_x": 1,
-                "position_y": 0,
-                "stability_score": 15,
-            },
-        ]
-        risks = assess_collision_risks(universes)
-        self.assertEqual(len(risks), 1)
-        self.assertGreater(risks[0]["risk_score"], 50)
+        self.assertTrue(neighbours)
+        for _ in range(2):
+            simulator.next_tick()
+        self.assertEqual(simulator.get_labels()[neighbours[0]], 0)
+
+        simulator.next_tick()
+        self.assertEqual(simulator.get_labels()[neighbours[0]], 1)
+
+    def test_stabilize_cancels_active_event(self):
+        simulator = Simulator(random_events=False)
+        simulator.trigger_collision("U-01")
+        simulator.next_tick()
+        simulator.stabilize("U-01")
+        simulator.next_tick()
+        self.assertEqual(simulator.get_labels()["U-01"], 0)
+
+
+class FeatureTests(unittest.TestCase):
+    def test_live_feature_builder_returns_twenty_features(self):
+        simulator = Simulator(random_events=False)
+        first_tick = simulator.next_tick()
+        baselines = {
+            "__global__": {
+                feature: (8.0, 1.0) if feature == "energy"
+                else (0.8, 1.0) if feature == "boundary"
+                else (0.6, 1.0) if feature == "flux"
+                else (1.9, 1.0) if feature == "curvature"
+                else (4.0, 1.0)
+                for feature in FEATURES
+            }
+        }
+        builder = RollingFeatureBuilder(baselines, window=5)
+        feature_frame = builder.transform_tick(first_tick)
+
+        self.assertEqual(len(FEATURE_COLUMNS), 20)
+        self.assertEqual(feature_frame.shape, (30, 20))
+
+    def test_healthy_baselines_can_be_fitted(self):
+        simulator = Simulator(random_events=False)
+        rows = []
+        for _ in range(10):
+            for reading in simulator.next_tick():
+                reading = dict(reading)
+                reading["label"] = 0
+                rows.append(reading)
+
+        import pandas as pd
+
+        baselines = fit_healthy_baselines(pd.DataFrame(rows))
+        self.assertIn("U-01", baselines)
+        self.assertIn("__global__", baselines)
 
 
 if __name__ == "__main__":

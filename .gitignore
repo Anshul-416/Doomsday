@@ -11,12 +11,13 @@ __pycache__/
 venv/
 env/
 
-# Generated data and local files
-data/*.csv
-*.log
-.DS_Store
-Thumbs.db
+# Generated training data and model
+/data.csv
+/data/*.csv
+/models/*.joblib
 
-# Editors
+# Editors and OS files
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db

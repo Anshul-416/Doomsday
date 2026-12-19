@@ -1,100 +1,186 @@
-"""Synthetic telemetry generator for the multiverse monitoring demo."""
-
-from datetime import datetime, timedelta, timezone
+"""simulator.py - A owns this.
+Simulates telemetry for N universes and injects anomalies with ground-truth labels.
+"""
 
 import numpy as np
 import pandas as pd
 
+from schemas import FEATURES, N_UNIVERSES, NEIGHBOR_RADIUS
 
-class UniverseSimulator:
-    """Generate repeatable telemetry for a fixed grid of simulated universes."""
+# Healthy baseline: mean and standard deviation for each feature.
+BASELINE = {
+    "energy": (8.0, 0.30),
+    "flux": (0.6, 0.03),
+    "curvature": (1.9, 0.08),
+    "entropy": (4.0, 0.15),
+    "boundary": (0.8, 0.03),
+}
 
-    def __init__(self, n_universes: int = 50, seed: int = 42) -> None:
-        if n_universes < 2:
-            raise ValueError("At least two universes are required.")
-        self.n_universes = n_universes
+# Anomalies increase all signals except boundary, which becomes thinner.
+DIRECTION = {
+    "energy": 1,
+    "flux": 1,
+    "curvature": 1,
+    "entropy": 1,
+    "boundary": -1,
+}
+
+
+class Simulator:
+    def __init__(self, n=N_UNIVERSES, seed=42, random_events=True):
         self.rng = np.random.default_rng(seed)
-        self.tick_number = 0
-        self.started_at = datetime.now(timezone.utc)
-        self._injections: dict[str, int] = {}
-        self._universe_ids = [f"U-{index + 1:03d}" for index in range(n_universes)]
+        self.t = 0
+        self.random_events = random_events
+        self.ids = [f"U-{i + 1:02d}" for i in range(n)]
+        self.pos = {u: self.rng.uniform(0, 10, 2) for u in self.ids}
 
-    def inject_anomaly(self, universe_id: str, ticks: int = 5) -> None:
-        """Schedule an anomaly in one universe for the next few ticks."""
-        if universe_id not in self._universe_ids:
-            raise ValueError(f"Unknown universe: {universe_id}")
-        if ticks < 1:
-            raise ValueError("ticks must be at least 1.")
-        self._injections[universe_id] = ticks
+        # Each universe has a slightly different healthy baseline.
+        self.base = {
+            u: {
+                feature: BASELINE[feature][0] * (1 + self.rng.normal(0, 0.03))
+                for feature in FEATURES
+            }
+            for u in self.ids
+        }
 
-    def tick(
-        self,
-        inject_anomalies: bool = True,
-        anomaly_probability: float = 0.025,
-    ) -> list[dict]:
-        """Return one telemetry reading per universe."""
-        if not 0 <= anomaly_probability <= 1:
-            raise ValueError("anomaly_probability must be between 0 and 1.")
+        self.events = []
+        self.labels = {u: 0 for u in self.ids}
+        self.collisions = []
 
-        self.tick_number += 1
-        timestamp = (self.started_at + timedelta(seconds=2 * self.tick_number)).isoformat()
+    # Helpers used by the other modules.
+    def get_positions(self):
+        return {u: position.tolist() for u, position in self.pos.items()}
+
+    def get_neighbors(self, uid):
+        if uid not in self.pos:
+            raise ValueError(f"Unknown universe: {uid}")
+        return [
+            other for other in self.ids
+            if other != uid
+            and np.linalg.norm(self.pos[uid] - self.pos[other]) < NEIGHBOR_RADIUS
+        ]
+
+    def get_labels(self):
+        return dict(self.labels)
+
+    # Anomaly injection.
+    def inject(self, uid, kind, magnitude, duration, start=None):
+        """kind: drift (slow ramp), spike (sudden jump), or collision (fast ramp)."""
+        if uid not in self.pos:
+            raise ValueError(f"Unknown universe: {uid}")
+        if kind not in {"drift", "spike", "collision"}:
+            raise ValueError(f"Unknown anomaly kind: {kind}")
+        if magnitude < 0 or duration < 1:
+            raise ValueError("magnitude must be non-negative and duration must be positive")
+
+        self.events.append({
+            "uid": uid,
+            "kind": kind,
+            "mag": magnitude,
+            "dur": duration,
+            "start": self.t if start is None else start,
+        })
+
+    def trigger_collision(self, uid):
+        """Demo button: severe event on uid, then it spreads to neighbours 3 ticks later."""
+        self.inject(uid, "collision", magnitude=9.0, duration=25)
+        for neighbour in self.get_neighbors(uid):
+            self.inject(neighbour, "collision", magnitude=5.0, duration=20, start=self.t + 3)
+        self.collisions.append((uid, self.t))
+
+    def stabilize(self, uid):
+        """Cancel active events on uid so the live telemetry can recover."""
+        if uid not in self.pos:
+            raise ValueError(f"Unknown universe: {uid}")
+        self.events = [event for event in self.events if event["uid"] != uid]
+
+    def _intensity(self, event):
+        age = self.t - event["start"]
+        if age < 0 or age >= event["dur"]:
+            return 0.0
+        if event["kind"] == "drift":
+            return event["mag"] * (age + 1) / event["dur"]
+        if event["kind"] == "spike":
+            return event["mag"]
+        return event["mag"] * min(1.0, (age + 1) / 3)
+
+    def _random_injection(self):
+        if self.rng.random() < 0.04:
+            uid = str(self.rng.choice(self.ids))
+            if self.rng.random() < 0.5:
+                self.inject(
+                    uid,
+                    "drift",
+                    magnitude=float(self.rng.uniform(3, 6)),
+                    duration=int(self.rng.integers(15, 30)),
+                )
+            else:
+                self.inject(
+                    uid,
+                    "spike",
+                    magnitude=float(self.rng.uniform(4, 8)),
+                    duration=int(self.rng.integers(2, 5)),
+                )
+
+    # Main API used by features.py, models.py, and main.py.
+    def next_tick(self):
+        self.t += 1
+        if self.random_events:
+            self._random_injection()
+
+        self.events = [
+            event for event in self.events
+            if self.t < event["start"] + event["dur"]
+        ]
+
         readings = []
-
-        for index, universe_id in enumerate(self._universe_ids):
-            # Arrange universes on a ten-column grid for a simple proximity graph.
-            position_x = index % 10
-            position_y = index // 10
-
-            energy = 5.0 + self.rng.normal(0, 0.25)
-            flux = 1.0 + self.rng.normal(0, 0.12)
-            curvature = 1.0 + self.rng.normal(0, 0.10)
-            entropy = 3.0 + self.rng.normal(0, 0.20)
-            boundary = 0.8 + self.rng.normal(0, 0.04)
-
-            scheduled = self._injections.get(universe_id, 0) > 0
-            random_event = inject_anomalies and self.rng.random() < anomaly_probability
-            event_active = scheduled or random_event
-
-            if event_active:
-                energy += self.rng.normal(2.2, 0.25)
-                flux += self.rng.normal(2.5, 0.30)
-                curvature += self.rng.normal(1.1, 0.15)
-                entropy += self.rng.normal(2.2, 0.25)
-                boundary += self.rng.normal(0.50, 0.06)
-
-            readings.append(
-                {
-                    "universe_id": universe_id,
-                    "timestamp": timestamp,
-                    "energy": float(np.clip(energy, 0, 10)),
-                    "flux": float(np.clip(flux, 0, 10)),
-                    "curvature": float(np.clip(curvature, 0, 5)),
-                    "entropy": float(np.clip(entropy, 0, 10)),
-                    "boundary_thickness": float(np.clip(boundary, 0, 2)),
-                    "position_x": position_x,
-                    "position_y": position_y,
-                    "ground_truth_anomaly": bool(event_active),
-                }
+        for uid in self.ids:
+            level = sum(
+                self._intensity(event)
+                for event in self.events
+                if event["uid"] == uid
             )
+            self.labels[uid] = int(level > 0.5)
 
-            if scheduled:
-                remaining = self._injections[universe_id] - 1
-                if remaining <= 0:
-                    self._injections.pop(universe_id, None)
-                else:
-                    self._injections[universe_id] = remaining
+            reading = {"universe_id": uid, "t": self.t}
+            for feature in FEATURES:
+                std = BASELINE[feature][1]
+                value = (
+                    self.base[uid][feature]
+                    + self.rng.normal(0, std)
+                    + DIRECTION[feature] * level * std
+                )
+                reading[feature] = round(float(value), 4)
+
+            readings.append(reading)
 
         return readings
 
 
-def generate_baseline_dataframe(
-    n_ticks: int = 80,
-    n_universes: int = 50,
-    seed: int = 123,
-) -> pd.DataFrame:
-    """Generate clean synthetic readings for unsupervised model training."""
-    simulator = UniverseSimulator(n_universes=n_universes, seed=seed)
+# Module-level live simulator: other modules can import its functions directly.
+_sim = Simulator()
+next_tick = _sim.next_tick
+trigger_collision = _sim.trigger_collision
+stabilize = _sim.stabilize
+
+
+def generate_csv(path="data.csv", n_ticks=600, seed=7):
+    """Dump a labelled dataset for model training and evaluation."""
+    simulator = Simulator(seed=seed)
     rows = []
+
     for _ in range(n_ticks):
-        rows.extend(simulator.tick(inject_anomalies=False))
-    return pd.DataFrame(rows)
+        for reading in simulator.next_tick():
+            reading["label"] = simulator.labels[reading["universe_id"]]
+            rows.append(reading)
+
+    pd.DataFrame(rows).to_csv(path, index=False)
+    anomaly_rate = float(np.mean([row["label"] for row in rows])) if rows else 0.0
+    print(
+        f"saved {len(rows)} rows to {path}, "
+        f"anomaly rate = {anomaly_rate:.3f}"
+    )
+
+
+if __name__ == "__main__":
+    generate_csv()
