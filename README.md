@@ -40,6 +40,15 @@ Place the team's supplied \`data.csv\` in the repository root (next to \`models.
 
 If \`data.csv\` is absent, \`models.py\` calls the simulator's \`generate_csv()\` function to create a fallback dataset. For the team's intended run, keep the original CSV in the repository root.
 
+## Collision early warning
+
+The collision module combines the existing two-universe risk score with a
+short-horizon propagation warning. The additional warning activates when one
+universe's instability rises sharply while a connected neighbour remains
+materially more stable. It uses current and previous telemetry scores, not
+simulator labels or future event information. Predictive warnings are capped
+at **Warning**; **Critical** still requires the original pair-risk calculation.
+
 ## Tests
 
 \`\`\`powershell

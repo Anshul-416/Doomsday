@@ -35,6 +35,13 @@ W_ANOMALY = 0.3           # weight of B's anomaly score in instability
 STABILIZER_STRENGTH = 0.85   # 0.85 -> up to 85% less instability at full boost
 STABILIZER_DECAY = 0.97      # boost shrinks 3% each tick, so effect fades slowly
 
+# Predict near-term spread from a rapidly worsening epicentre.
+EARLY_WARNING_WEIGHT = 0.80
+EARLY_WARNING_MIN_INSTABILITY = 0.35
+EARLY_WARNING_MIN_RISE = 0.08
+EARLY_WARNING_TARGET_RATIO = 0.65
+EARLY_WARNING_CAP = CRITICAL_T - 0.01
+
 
 # ----------------------------------------------------------------------
 # Proximity graph (built once, at import time)
@@ -71,6 +78,7 @@ G = _build_graph()
 
 # uid -> remaining stabilizer boost (1.0 = just pressed, fades toward 0)
 _stabilized: dict = {}
+_previous_instability: dict = {}
 
 
 # ----------------------------------------------------------------------
@@ -101,32 +109,59 @@ def _tier(risk: float):
 # ----------------------------------------------------------------------
 def assess_risk(scores: dict) -> dict:
     """
-    scores: {"U-01": {"stability": 63.2, "anomaly": 0.81}, ...}
-    returns: {"alerts": [{"pair": ["U-01","U-07"], "risk": 0.74,
-                          "severity": "Warning"}, ...]}  sorted by risk desc
+    Combine current pair risk with a short-horizon propagation warning.
+
+    The original geometric-mean risk remains unchanged. A one-sided forecast
+    may raise an edge to Warning when one universe is rapidly destabilising
+    while its neighbour is still materially more stable. It uses only current
+    and previous scores; no labels or future simulator state are used.
     """
     inst = {uid: _instability(uid, scores) for uid in G.nodes if uid in scores}
+    rising = {
+        uid: max(0.0, value - _previous_instability.get(uid, value))
+        for uid, value in inst.items()
+    }
 
     alerts = []
     for a, b, data in G.edges(data=True):
         if a not in inst or b not in inst:
             continue
-        # geometric mean: high only when BOTH universes are unstable,
-        # then scaled by how close they are
+
+        # Existing risk: both universes must currently be unstable.
         risk = data["proximity"] * math.sqrt(inst[a] * inst[b])
+
+        # Predictive risk: a rapidly worsening endpoint may destabilise its
+        # still-healthier neighbour. Predictive alerts cannot reach Critical.
+        source, target = (a, b) if inst[a] >= inst[b] else (b, a)
+        if (
+            inst[source] >= EARLY_WARNING_MIN_INSTABILITY
+            and rising[source] >= EARLY_WARNING_MIN_RISE
+            and inst[target] < inst[source] * EARLY_WARNING_TARGET_RATIO
+        ):
+            forecast = min(
+                EARLY_WARNING_CAP,
+                data["proximity"] * inst[source] * EARLY_WARNING_WEIGHT,
+            )
+            risk = max(risk, forecast)
+
         severity = _tier(risk)
         if severity:
-            alerts.append({"pair": [a, b],
-                           "risk": round(risk, 2),
-                           "severity": severity})
+            alerts.append({
+                "pair": [a, b],
+                "risk": round(risk, 2),
+                "severity": severity,
+            })
 
-    # stabilizer effect fades a little every tick
+    # Update only after every edge has used the same previous-tick values.
+    _previous_instability.update(inst)
+
+    # Stabilizer effect fades a little every tick.
     for uid in list(_stabilized):
         _stabilized[uid] *= STABILIZER_DECAY
         if _stabilized[uid] < 0.05:
             del _stabilized[uid]
 
-    alerts.sort(key=lambda x: -x["risk"])
+    alerts.sort(key=lambda item: -item["risk"])
     return {"alerts": alerts}
 
 

@@ -5,6 +5,7 @@ import unittest
 import numpy as np
 import pandas as pd
 
+import collision
 from collision import G, apply_stabilizer, assess_risk, get_neighbors, jarvis_message
 from features import FeatureBuilder, build_training_matrix, robust_center_scale
 from models import score_tick
@@ -142,6 +143,26 @@ class CollisionTests(unittest.TestCase):
             0.0,
         )
         self.assertLess(after, before)
+
+
+    def test_rising_epicentre_predicts_warning_before_neighbour_spread(self):
+        # Keep state independent of previous collision/stabilizer tests.
+        collision._stabilized.clear()
+        collision._previous_instability.clear()
+
+        a, b, _ = max(G.edges(data=True), key=lambda edge: edge[2]["proximity"])
+        healthy = {
+            uid: {"stability": 100.0, "anomaly": 0.0}
+            for uid in G.nodes
+        }
+        assess_risk(healthy)  # establish the previous-tick baseline
+
+        rising_epicentre = dict(healthy)
+        rising_epicentre[a] = {"stability": 30.0, "anomaly": 0.95}
+        alerts = assess_risk(rising_epicentre)["alerts"]
+
+        alert = next(item for item in alerts if set(item["pair"]) == {a, b})
+        self.assertEqual(alert["severity"], "Warning")
 
 
 if __name__ == "__main__":
