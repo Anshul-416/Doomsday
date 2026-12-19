@@ -1,23 +1,4 @@
-# Python
 __pycache__/
-*.py[cod]
-*$py.class
-.Python
-.pytest_cache/
-.mypy_cache/
-
-# Virtual environments
-.venv/
 venv/
-env/
-
-# Generated training data and model
-/data.csv
-/data/*.csv
-/models/*.joblib
-
-# Editors and OS files
-.vscode/
-.idea/
-.DS_Store
-Thumbs.db
+*.pyc
+.env

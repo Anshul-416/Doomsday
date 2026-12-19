@@ -1,177 +1,366 @@
-"""FastAPI entry point for the Stark Protocol monitoring prototype."""
+"""D: FastAPI backend. Runs the tick loop, calls A -> B -> C each tick, pushes the result over /ws.
 
+Start:  uvicorn main:app --reload
+If simulator.py / models.py / collision.py aren't there yet (or crash), the stand-ins in stubs/ are used.
+"""
 import asyncio
+import importlib
+import logging
+import os
+import random
+import time
 from collections import deque
-from datetime import datetime, timezone
+from contextlib import asynccontextmanager
 from pathlib import Path
 
-import pandas as pd
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
-from collision import assess_collision_risks
-from features import add_stability_scores
-from models import detect_anomalies, train_anomaly_detector
-from simulator import UniverseSimulator, generate_baseline_dataframe
+import briefing
+from schemas import FEATURES, CollisionRequest, rank, severity_for
+from stubs import ml as stub_ml
+from stubs import risk as stub_risk
+from stubs import sim as stub_sim
+from topology import TOPOLOGY
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-7s %(message)s", datefmt="%H:%M:%S")
+log = logging.getLogger("stark")
 
-BASE_DIR = Path(__file__).resolve().parent
-STATIC_DIR = BASE_DIR / "static"
-
-# Train once on clean synthetic telemetry at application startup.
-baseline = generate_baseline_dataframe(n_ticks=80, n_universes=50, seed=123)
-anomaly_detector = train_anomaly_detector(baseline)
-simulator = UniverseSimulator(n_universes=50, seed=7)
-
-tick_number = 0
-alert_history = deque(maxlen=100)
-latest_snapshot: dict = {}
-
-app = FastAPI(
-    title="Stark Protocol — Multiverse Stability Monitor",
-    version="0.1.0",
-    description="Synthetic multiverse telemetry, anomaly monitoring, and collision-risk demo.",
-)
+BASE = Path(__file__).parent
+TICK_SECONDS = float(os.getenv("TICK_SECONDS", "1.0"))
+HISTORY = 120
+RESOLVE_AFTER = 3        # ticks a pair has to stay quiet before we call it resolved
+MAX_ERRORS = 3           # consecutive failures before a live module is swapped for its stub
 
 
-def advance_simulation() -> dict:
-    """Generate one new tick and update all monitoring outputs."""
-    global tick_number, latest_snapshot
-    tick_number += 1
+# ---------------------------------------------------------------- pipeline stages
 
-    readings = pd.DataFrame(simulator.tick())
-    scored = add_stability_scores(readings)
-    anomaly_flags, anomaly_scores = detect_anomalies(anomaly_detector, scored)
-    scored["is_anomaly"] = anomaly_flags
-    scored["anomaly_score"] = anomaly_scores
+class Stage:
+    """One teammate's module. Uses the real one when it imports cleanly, otherwise the stub."""
 
-    universe_records = []
-    current_alerts = []
+    def __init__(self, label, module, stub, required):
+        self.label, self.module_name, self.stub = label, module, stub
+        self.mod, self.source, self.note, self.errors = stub, "stub", "", 0
+        try:
+            m = importlib.import_module(module)
+        except ModuleNotFoundError as e:
+            self.note = "not found" if e.name == module else f"import failed: {e!r}"
+            return
+        except Exception as e:
+            self.note = f"import failed: {e!r}"
+            return
+        missing = [r for r in required if not hasattr(m, r)]
+        if missing:
+            self.note = "missing " + ", ".join(missing)
+            return
+        self.mod, self.source = m, "live"
 
-    for record in scored.to_dict(orient="records"):
-        stability = float(record["stability_score"])
-        is_anomaly = bool(record["is_anomaly"])
+    def call(self, fn, *args):
+        try:
+            out = getattr(self.mod, fn)(*args)
+            self.errors = 0
+            return out
+        except Exception as e:
+            if self.mod is self.stub:
+                raise
+            self.errors += 1
+            log.warning("%s.%s failed (%d/%d): %r", self.module_name, fn, self.errors, MAX_ERRORS, e)
+            if self.errors >= MAX_ERRORS:
+                self.mod, self.source = self.stub, "stub"
+                self.note = f"dropped to stub after errors: {e!r}"
+                log.error("%s replaced by stub", self.module_name)
+            return getattr(self.stub, fn)(*args)
 
-        if stability < 30:
-            status = "Critical"
-        elif stability < 65 or is_anomaly:
-            status = "Warning"
-        elif stability < 80:
-            status = "Watch"
+    def maybe(self, fn, *args):
+        f = getattr(self.mod, fn, None)
+        return f(*args) if f else None
+
+    def info(self):
+        return {"stage": self.label, "module": self.module_name, "source": self.source, "note": self.note}
+
+
+sim = Stage("simulator", "simulator", stub_sim, ["next_tick", "trigger_collision"])
+ml = Stage("anomaly", "models", stub_ml, ["score_tick"])
+risk = Stage("collision", "collision", stub_risk, ["assess_risk", "apply_stabilizer"])
+for s in (sim, ml, risk):
+    log.info("%-9s -> %s %s", s.label, s.source, f"({s.note})" if s.note else "")
+
+
+# ---------------------------------------------------------------- state
+
+class State:
+    def __init__(self):
+        self.t = 0
+        self.frame = None
+        self.events = deque(maxlen=200)
+        self.hist = {u: deque(maxlen=HISTORY) for u in TOPOLOGY.ids}
+        self.series = deque(maxlen=HISTORY)
+        self.known = {}          # pair key -> {"sev": str, "quiet": int}
+        self.event_id = 0
+
+    def add_event(self, **kw):
+        self.event_id += 1
+        ev = {"id": self.event_id, "t": self.t, "wall": time.strftime("%H:%M:%S"), **kw}
+        self.events.append(ev)
+        return ev
+
+
+state = State()
+started = time.time()
+
+
+class Hub:
+    def __init__(self):
+        self.clients = set()
+
+    async def broadcast(self, payload):
+        dead = []
+        for ws in list(self.clients):
+            try:
+                await ws.send_json(payload)
+            except Exception:
+                dead.append(ws)
+        for ws in dead:
+            self.clients.discard(ws)
+
+
+hub = Hub()
+
+
+def step():
+    st = state
+    st.t += 1
+    readings = sim.call("next_tick")
+    scores = ml.call("score_tick", readings)
+    alerts = risk.call("assess_risk", scores).get("alerts", [])
+
+    pairs, per_uid = [], {u: {} for u in TOPOLOGY.ids}
+    for al in alerts:
+        a, b = al["pair"]
+        r = float(al["risk"])
+        sev = al.get("severity") or severity_for(r)
+        msg = briefing.compose({"pair": [a, b], "risk": r, "severity": sev}, scores)
+        pairs.append({"a": a, "b": b, "risk": round(r, 3), "severity": sev, "message": msg})
+        if a in per_uid:
+            per_uid[a][b] = round(r, 3)
+        if b in per_uid:
+            per_uid[b][a] = round(r, 3)
+    pairs.sort(key=lambda p: -p["risk"])
+
+    # a Watch next to a universe that is already Warning/Critical is just fallout, keep it out of the feed
+    hot = {u for p in pairs if rank(p["severity"]) >= 2 for u in (p["a"], p["b"])}
+
+    new_events = []
+    seen = set()
+    for p in pairs:
+        key = f"{p['a']}|{p['b']}"
+        seen.add(key)
+        prev = st.known.get(key)
+        fallout = p["severity"] == "Watch" and (p["a"] in hot or p["b"] in hot)
+        announced = bool(prev and prev["announced"])
+        if not fallout and (prev is None or not announced or rank(p["severity"]) > rank(prev["sev"])):
+            new_events.append(st.add_event(kind="alert", severity=p["severity"], pair=[p["a"], p["b"]],
+                                           risk=p["risk"], message=p["message"]))
+            announced = True
+        # keep the current level, so if it falls and climbs again it alerts again
+        st.known[key] = {"sev": p["severity"], "quiet": 0, "announced": announced}
+    resolved = []
+    for key in list(st.known):
+        if key in seen:
+            continue
+        st.known[key]["quiet"] += 1
+        if st.known[key]["quiet"] >= RESOLVE_AFTER:
+            was_announced = st.known.pop(key)["announced"]
+            if was_announced:
+                resolved.append(key.split("|"))
+    if resolved:
+        # one line per tick, not one per link
+        if len(resolved) == 1:
+            a, b = resolved[0]
+            text = f"{a} / {b} link is back inside tolerance."
         else:
-            status = "Stable"
+            names = sorted({u for pair in resolved for u in pair})
+            text = f"{len(resolved)} links back inside tolerance ({', '.join(names)})."
+        new_events.append(st.add_event(kind="resolved", severity="Clear", pair=resolved[0] if len(resolved) == 1 else names,
+                                       risk=0, message=text))
 
-        public_record = {
-            key: value
-            for key, value in record.items()
-            if key != "ground_truth_anomaly"
-        }
-        public_record["status"] = status
-        universe_records.append(public_record)
+    by_id = {r["universe_id"]: r for r in readings}
+    universes = []
+    for u in TOPOLOGY.ids:
+        sc = scores.get(u, {"stability": 100.0, "anomaly": 0.0})
+        worst = max((p["severity"] for p in pairs if u in (p["a"], p["b"])), key=rank, default="Nominal")
+        row = by_id.get(u, {})
+        universes.append({
+            "universe_id": u,
+            "stability_score": round(sc["stability"], 1),
+            "anomaly_score": round(sc["anomaly"], 3),
+            "collision_risk": per_uid[u],
+            "severity": worst,
+            "readings": {f: row.get(f) for f in FEATURES},
+        })
+        st.hist[u].append(round(sc["stability"], 1))
 
-        if is_anomaly or stability < 65:
-            current_alerts.append(
-                {
-                    "alert_id": f"T{tick_number}-A{len(current_alerts) + 1}",
-                    "timestamp": record["timestamp"],
-                    "severity": "Critical" if status == "Critical" else "Warning",
-                    "category": "Anomaly",
-                    "message": (
-                        f"{record['universe_id']} shows abnormal telemetry "
-                        f"(stability {stability:.1f}/100)."
-                    ),
-                }
-            )
+    mean_stab = round(sum(x["stability_score"] for x in universes) / len(universes), 1)
+    peak = pairs[0]["risk"] if pairs else 0.0
+    st.series.append({"t": st.t, "mean": mean_stab, "risk": peak})
 
-    collision_risks = assess_collision_risks(universe_records)
-    for risk in collision_risks:
-        if risk["risk_score"] >= 35:
-            current_alerts.append(
-                {
-                    "alert_id": f"T{tick_number}-C{len(current_alerts) + 1}",
-                    "timestamp": universe_records[0]["timestamp"],
-                    "severity": risk["severity"],
-                    "category": "Collision",
-                    "message": (
-                        f"{risk['universe_a']} and {risk['universe_b']} "
-                        f"have an estimated collision risk of {risk['risk_score']:.1f}%."
-                    ),
-                }
-            )
-
-    alert_history.extend(current_alerts)
-
-    stability_values = [item["stability_score"] for item in universe_records]
-    latest_snapshot = {
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "tick": tick_number,
-        "summary": {
-            "universe_count": len(universe_records),
-            "average_stability": round(sum(stability_values) / len(stability_values), 2),
-            "anomaly_count": sum(1 for item in universe_records if item["is_anomaly"]),
-            "unstable_count": sum(1 for item in universe_records if item["status"] != "Stable"),
-            "high_risk_pairs": sum(1 for item in collision_risks if item["risk_score"] >= 65),
-        },
-        "universes": universe_records,
-        "collision_risks": collision_risks[:25],
-        "alerts": current_alerts[:30],
-    }
-    return latest_snapshot
+    st.frame = {"type": "tick", "t": st.t, "universes": universes, "pairs": pairs,
+                "mean_stability": mean_stab, "peak_risk": peak, "events": new_events}
+    return st.frame
 
 
-@app.get("/", include_in_schema=False)
-def dashboard():
-    return FileResponse(STATIC_DIR / "index.html")
+async def ticker():
+    while True:
+        t0 = time.monotonic()
+        try:
+            await hub.broadcast(step())
+        except Exception:
+            log.exception("tick failed")
+        await asyncio.sleep(max(0.0, TICK_SECONDS - (time.monotonic() - t0)))
 
 
-@app.get("/api/health")
-def health():
-    return {"status": "ok", "service": "stark-protocol", "version": app.version}
+@asynccontextmanager
+async def lifespan(_app):
+    task = asyncio.create_task(ticker())
+    yield
+    task.cancel()
 
 
-@app.get("/api/snapshot")
-def get_snapshot():
-    return latest_snapshot or advance_simulation()
+app = FastAPI(title="Stark Protocol monitor", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=BASE / "static"), name="static")
 
 
-@app.get("/api/universes")
-def get_universes():
-    return latest_snapshot.get("universes", [])
+# ---------------------------------------------------------------- helpers
 
-
-@app.get("/api/alerts")
-def get_alerts():
-    return list(alert_history)[-50:]
-
-
-@app.post("/api/simulate/tick")
-def simulate_tick():
-    return advance_simulation()
-
-
-@app.post("/api/simulate/inject/{universe_id}")
-def inject_anomaly(universe_id: str):
-    try:
-        simulator.inject_anomaly(universe_id.upper(), ticks=5)
-    except ValueError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
+def status():
     return {
-        "status": "scheduled",
-        "universe_id": universe_id.upper(),
-        "duration_ticks": 5,
+        "uptime": int(time.time() - started),
+        "tick_seconds": TICK_SECONDS,
+        "clients": len(hub.clients),
+        "stages": [s.info() for s in (sim, ml, risk)],
+    }
+
+
+_eval = None
+
+
+def metrics():
+    """B's evaluate.py can expose get_metrics() -> dict. Nothing is invented here."""
+    global _eval
+    try:
+        if _eval is None:
+            _eval = importlib.import_module("evaluate")
+        fn = getattr(_eval, "get_metrics", None)
+        return fn() if fn else None
+    except ModuleNotFoundError:
+        return None
+    except Exception as e:
+        log.warning("evaluate.get_metrics failed: %r", e)
+        return None
+
+
+def check_uid(uid: str):
+    if uid not in TOPOLOGY.neighbors:
+        raise HTTPException(404, f"unknown universe {uid}")
+
+
+# ---------------------------------------------------------------- http
+
+@app.get("/")
+def index():
+    return FileResponse(BASE / "static" / "index.html")
+
+
+@app.get("/universes")
+def universes():
+    return state.frame["universes"] if state.frame else []
+
+
+@app.get("/alerts")
+def alerts():
+    return {
+        "active": state.frame["pairs"] if state.frame else [],
+        "recent": [e for e in reversed(state.events) if e["kind"] != "action"][:50],
+    }
+
+
+@app.get("/topology")
+def topology():
+    return {"ids": TOPOLOGY.ids, "pos": TOPOLOGY.pos, "edges": TOPOLOGY.edges}
+
+
+@app.get("/status")
+def get_status():
+    return status()
+
+
+@app.get("/metrics")
+def get_metrics():
+    return {"metrics": metrics()}
+
+
+@app.post("/simulate/collision")
+async def simulate_collision(body: CollisionRequest | None = None):
+    uid = body.universe_id if body else None
+    if uid is None:
+        calm = [u["universe_id"] for u in (state.frame or {}).get("universes", []) if u["stability_score"] > 80]
+        uid = random.choice(calm or TOPOLOGY.ids)
+    check_uid(uid)
+    sim.call("trigger_collision", uid)
+    ev = state.add_event(kind="action", severity="Action", action="collision", pair=[uid], risk=0,
+                         message=f"Collision injected on {uid}.")
+    await hub.broadcast({"type": "events", "events": [ev]})
+    return {"ok": True, "universe_id": uid}
+
+
+@app.post("/stabilize/{uid}")
+async def stabilize(uid: str):
+    check_uid(uid)
+    risk.call("apply_stabilizer", uid)
+    sim.maybe("stabilize", uid)
+    ev = state.add_event(kind="action", severity="Action", action="stabilize", pair=[uid], risk=0,
+                         message=f"Stabilizer deployed on {uid}.")
+    await hub.broadcast({"type": "events", "events": [ev]})
+    return {"ok": True, "universe_id": uid}
+
+
+@app.post("/reset")
+async def reset():
+    for s in (sim, ml, risk):
+        s.maybe("reset")
+    global state
+    state = State()
+    await hub.broadcast({"type": "reset"})
+    await hub.broadcast(await _init_payload())
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- websocket
+
+async def _init_payload():
+    return {
+        "type": "init",
+        "topology": {"ids": TOPOLOGY.ids, "pos": TOPOLOGY.pos, "edges": TOPOLOGY.edges},
+        "frame": state.frame,
+        "hist": {u: list(v) for u, v in state.hist.items()},
+        "series": list(state.series),
+        "events": list(state.events),
+        "status": status(),
     }
 
 
 @app.websocket("/ws")
-async def live_stream(websocket: WebSocket):
-    await websocket.accept()
+async def ws_endpoint(ws: WebSocket):
+    await ws.accept()
+    hub.clients.add(ws)
     try:
+        await ws.send_json(await _init_payload())
         while True:
-            await websocket.send_json(advance_simulation())
-            await asyncio.sleep(2)
+            await ws.receive_text()      # nothing expected from the client, this just notices disconnects
     except WebSocketDisconnect:
-        return
-
-
-# Seed the dashboard with a first snapshot before the first browser connects.
-advance_simulation()
+        pass
+    except Exception:
+        pass
+    finally:
+        hub.clients.discard(ws)

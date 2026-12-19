@@ -1,64 +1,65 @@
-# Stark Protocol — Reality Under Threat
+# Stark Protocol: multiverse stability monitor
 
-A hackathon proof of concept for monitoring simulated universes, detecting anomalies, estimating collision risk, and supporting prevention.
+Part D (web): FastAPI backend + single-page dashboard.
 
-## Shared technical contract
+## Run
 
-- 30 universes.
-- Five telemetry fields: energy, flux, curvature, entropy, boundary.
-- Neighbour radius: 3.0 simulation units.
-- Severity tiers: Normal, Watch, Warning, Critical.
-- Simulator: \`next_tick() -> list[dict]\`.
-- ML: \`score_tick(readings) -> {uid: {stability, anomaly}}\`.
-- Collision module: \`assess_risk(scores)\` and \`apply_stabilizer(uid)\`.
+    python -m venv venv
+    venv\Scripts\activate          # Windows;  source venv/bin/activate on Linux/Mac
+    pip install -r requirements.txt
+    uvicorn main:app --reload
 
-Keep these shared interfaces stable so the four team workstreams integrate cleanly.
+Open http://localhost:8000. `TICK_SECONDS=0.5 uvicorn main:app` speeds up the stream.
 
-## ML implementation
+## How it plugs into the others
 
-The current teammate implementation provides:
+Every tick `main.py` calls, in order:
 
-- Robust median/MAD scaling for the five telemetry signals.
-- Fifteen model features: five per-signal z-scores, five rolling-mean z-scores, and five one-step differences.
-- One shared \`FeatureBuilder\` implementation for both training and live scoring.
-- Isolation Forest trained without using labels as fitting targets.
-- A separate calibration step maps anomaly scores into the 0–1 range.
-- An exponential moving average smooths stability scores.
-- The model is automatically trained from \`data.csv\` and saved to \`models/iforest.joblib\`.
+    readings = simulator.next_tick()          # A
+    scores   = models.score_tick(readings)    # B
+    alerts   = collision.assess_risk(scores)  # C
 
-## Setup
+Shapes are in `schemas.py`. On startup it tries to import `simulator`, `models` and
+`collision` from this folder. If a module is missing, lacks a required function, or throws
+3 times in a row, the matching stand-in from `stubs/` is used instead, so the dashboard
+never goes blank. `GET /status` (and the bottom-right panel) shows which side is live.
 
-Python 3.10 or newer is recommended.
+Functions the web layer expects:
 
-Activate the project's Python environment, then install dependencies:
+| who | module        | needed                                            | optional                         |
+|-----|---------------|---------------------------------------------------|----------------------------------|
+| A   | simulator.py  | `next_tick()`, `trigger_collision(uid)`           | `stabilize(uid)`, `reset()`      |
+| B   | models.py     | `score_tick(readings)`                            | `reset()`                        |
+| C   | collision.py  | `assess_risk(scores)`, `apply_stabilizer(uid)`    | `reset()`                        |
+| B   | evaluate.py   | -                                                 | `get_metrics() -> dict` for the metrics panel |
 
-\`\`\`powershell
-python -m pip install -r requirements.txt
-\`\`\`
+The metrics panel only shows what `get_metrics()` returns (precision, recall, lead time...).
+Nothing is made up when it isn't there.
 
-Place the team's supplied \`data.csv\` in the repository root (next to \`models.py\`). The CSV contains 18,000 labelled rows: 30 universes x 600 ticks. It is kept out of Git by \`.gitignore\`.
+## Endpoints
 
-If \`data.csv\` is absent, \`models.py\` calls the simulator's \`generate_csv()\` function to create a fallback dataset. For the team's intended run, keep the original CSV in the repository root.
+    GET  /universes             latest per-universe scores, readings, pair risks
+    GET  /alerts                active pair alerts + recent events
+    GET  /topology              ids, positions, edges
+    GET  /status  /metrics
+    POST /simulate/collision    {"universe_id": "U-08"}  (body optional, random if empty)
+    POST /stabilize/{uid}
+    POST /reset
+    WS   /ws                    init message, then one tick message per tick
 
-## Tests
+## Demo script
 
-\`\`\`powershell
-python -m unittest discover -s tests -v
-\`\`\`
+1. Dashboard is green, ticks running.
+2. Pick a universe (click a node), press **trigger collision** (key: `c`).
+3. Score drops, neighbours turn amber/orange, edges light up, Warning then Critical in the feed.
+4. Press **stabilize** (key: `s`). Risk falls, nodes recover.
+5. Show the evaluation numbers from B.
 
-## Run model evaluation
+## Layout
 
-\`\`\`powershell
-python evaluate.py
-\`\`\`
-
-The evaluation reports threshold-sweep precision, recall and F1; ROC-AUC and average precision; collision warning lead time; and false alarms versus recovery-lag alerts.
-
-## Team ownership
-
-- A: \`simulator.py\` and synthetic telemetry.
-- B: \`features.py\`, \`models.py\`, \`evaluate.py\`.
-- C: \`collision.py\`.
-- D: \`main.py\`, \`static/index.html\`.
-
-The shared files in \`schemas.py\` define the interface contract. Announce changes before modifying them.
+    main.py          backend, tick loop, websocket
+    schemas.py       shared contract
+    topology.py      fixed positions + neighbour graph (30 universes)
+    briefing.py      alert text. swap compose() for an LLM call if there's time
+    stubs/           stand-ins for A, B, C
+    static/          index.html, style.css, app.js, vendor/vis-network.min.js (local, works offline)
