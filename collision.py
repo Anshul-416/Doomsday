@@ -13,8 +13,9 @@ WARNING_THRESHOLD = 0.50
 CRITICAL_THRESHOLD = 0.75
 EARLY_WARNING_BOOST = 0.25
 
-# Universe positions are fixed for a simulation run, so build the graph once.
+
 def _build_proximity_graph():
+    """Build the fixed neighbour graph from the simulator's universe positions."""
     graph = nx.Graph()
     positions = _sim.get_positions()
 
@@ -57,15 +58,13 @@ def _severity_for(risk):
     return "Normal"
 
 
-def _calculate_alerts(scores, update_history):
-    """Calculate graph-edge risk; optionally remember this tick's anomaly scores."""
-    alerts = []
-    current_anomalies = {}
-
-    for uid in GRAPH.nodes:
-        current_anomalies[uid] = float(
-            scores.get(uid, {}).get("anomaly", 0.0)
-        )
+def _calculate_pair_risks(scores, update_history=False):
+    """Calculate continuous risks for every connected pair, including sub-threshold pairs."""
+    current_anomalies = {
+        uid: float(scores.get(uid, {}).get("anomaly", 0.0))
+        for uid in GRAPH.nodes
+    }
+    pair_risks = []
 
     for uid_a, uid_b, edge in GRAPH.edges(data=True):
         if uid_a not in scores or uid_b not in scores:
@@ -98,63 +97,68 @@ def _calculate_alerts(scores, update_history):
         )
 
         risk = max(0.0, min(1.0, base_risk + early_warning))
-        severity = _severity_for(risk)
-
-        if severity != "Normal":
-            alerts.append(
-                {
-                    "pair": [uid_a, uid_b],
-                    "risk": round(risk, 3),
-                    "severity": severity,
-                }
-            )
+        pair_risks.append(
+            {
+                "pair": [uid_a, uid_b],
+                "risk": risk,
+                "severity": _severity_for(risk),
+            }
+        )
 
     if update_history:
         _PREVIOUS_ANOMALY.update(current_anomalies)
 
-    alerts.sort(key=lambda item: item["risk"], reverse=True)
-    return alerts
+    return sorted(pair_risks, key=lambda item: item["risk"], reverse=True)
 
 
 def assess_risk(scores):
-    """Return risk alerts for connected universe pairs, highest risk first."""
-    return {"alerts": _calculate_alerts(scores, update_history=True)}
-
-
-def _maximum_risk_for(uid, alerts):
-    related = [
-        alert["risk"]
-        for alert in alerts
-        if uid in alert["pair"]
+    """Return only Watch/Warning/Critical alerts, highest risk first."""
+    pair_risks = _calculate_pair_risks(scores, update_history=True)
+    alerts = [
+        {
+            "pair": item["pair"],
+            "risk": round(item["risk"], 3),
+            "severity": item["severity"],
+        }
+        for item in pair_risks
+        if item["severity"] != "Normal"
     ]
-    return max(related, default=0.0)
+    return {"alerts": alerts}
 
 
 def what_if_stabilize(uid, scores):
-    """Estimate the maximum connected-pair risk before and after stabilizing uid."""
+    """Compare continuous connected-pair risk before and after stabilizing uid.
+
+    Unlike the alert feed, this calculation includes risks below the Watch
+    threshold. That prevents a low-risk pair from appearing as 0 before and
+    after merely because it has not crossed the alert threshold.
+    """
     if uid not in GRAPH:
         raise ValueError(f"Unknown universe: {uid}")
-
-    before_alerts = _calculate_alerts(scores, update_history=False)
-    before = _maximum_risk_for(uid, before_alerts)
-
-    adjusted_scores = {
-        key: dict(value)
-        for key, value in scores.items()
-    }
-    if uid not in adjusted_scores:
+    if uid not in scores:
         raise ValueError(f"Scores do not contain universe: {uid}")
 
+    before_pairs = _calculate_pair_risks(scores, update_history=False)
+    before_values = [
+        item["risk"] for item in before_pairs if uid in item["pair"]
+    ]
+    before = max(before_values, default=0.0)
+
+    adjusted_scores = {key: dict(value) for key, value in scores.items()}
     adjusted_scores[uid]["stability"] = 100.0
     adjusted_scores[uid]["anomaly"] = 0.0
 
-    after_alerts = _calculate_alerts(adjusted_scores, update_history=False)
-    after = _maximum_risk_for(uid, after_alerts)
+    after_pairs = _calculate_pair_risks(adjusted_scores, update_history=False)
+    after_values = [
+        item["risk"] for item in after_pairs if uid in item["pair"]
+    ]
+    after = max(after_values, default=0.0)
 
+    # Keep extra precision so small but real risk changes are not rounded away.
     return {
         "universe_id": uid,
-        "risk_before": round(before, 3),
-        "risk_after": round(after, 3),
+        "risk_before": round(before, 6),
+        "risk_after": round(after, 6),
     }
 
 

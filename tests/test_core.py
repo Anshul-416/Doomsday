@@ -93,14 +93,17 @@ class CollisionTests(unittest.TestCase):
         self.assertTrue(all(0.0 <= item["risk"] <= 1.0 for item in result["alerts"]))
 
     def test_what_if_stabilize_reduces_risk_for_selected_pair(self):
-        pair = next(iter(GRAPH.edges))
+        # Pick the closest connected pair so its proximity weight is largest.
+        pair = max(GRAPH.edges(data=True), key=lambda edge: edge[2]["weight"])[:2]
         scores = {
             uid: {"stability": 100.0, "anomaly": 0.0}
             for uid in GRAPH.nodes
         }
         for uid in pair:
             scores[uid] = {"stability": 0.0, "anomaly": 1.0}
+
         result = what_if_stabilize(pair[0], scores)
+        self.assertGreater(result["risk_before"], 0.0)
         self.assertLess(result["risk_after"], result["risk_before"])
 
     def test_apply_stabilizer_cancels_live_event(self):
