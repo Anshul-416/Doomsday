@@ -1,5 +1,7 @@
 """NetworkX proximity graph and pairwise multiverse collision-risk scoring."""
 
+from math import dist
+
 import networkx as nx
 
 from schemas import NEIGHBOR_RADIUS
@@ -22,9 +24,7 @@ def _build_proximity_graph():
     universe_ids = list(positions)
     for index, uid_a in enumerate(universe_ids):
         for uid_b in universe_ids[index + 1:]:
-            distance = nx.utils.misc.euclidean(
-                positions[uid_a], positions[uid_b]
-            )
+            distance = dist(positions[uid_a], positions[uid_b])
             if distance < NEIGHBOR_RADIUS:
                 closeness = max(0.0, 1.0 - distance / NEIGHBOR_RADIUS)
                 graph.add_edge(
