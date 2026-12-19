@@ -48,17 +48,11 @@ Install dependencies:
 python -m pip install -r requirements.txt
 \`\`\`
 
-## Generate the training CSV
+## Training dataset
 
-The supplied data.csv was not included with the pasted source. If it is not present, the first import of models.py automatically generates a reproducible 18,000-row CSV (30 universes x 600 ticks) from simulator.py.
+Use the team's supplied `data.csv` (18,000 labelled rows; 30 universes x 600 ticks). Place it in the repository root, beside `models.py`.
 
-You can also generate it explicitly:
-
-\`\`\`powershell
-python simulator.py
-\`\`\`
-
-The generated data.csv and trained joblib model are ignored by Git so each teammate can reproduce them locally.
+The model deliberately fails with a clear error if this CSV is missing. It will not silently train on a replacement dataset. The trained Joblib model is saved locally under `models/isolation_forest.joblib`; dataset and model files are ignored by Git.
 
 ## Test the current ML stage
 
