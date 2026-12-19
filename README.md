@@ -73,3 +73,21 @@ The evaluation reports threshold-sweep precision, recall and F1; ROC-AUC and ave
 - D: \`main.py\`, \`static/index.html\`.
 
 The shared files in \`schemas.py\` define the interface contract. Announce changes before modifying them.
+
+## Conflicting and corrupted telemetry adaptation
+
+The live pipeline now creates three independent monitoring-feed observations
+around each simulator reading. It uses per-sensor median fusion before ML
+scoring, so one extreme feed cannot dominate the fused value. A feed is marked
+unreliable when its largest standardized deviation from the cross-feed median
+exceeds 3.5 normal sensor scales. The dashboard shows source agreement,
+highlights affected universes, and raises Telemetry Integrity alerts separately
+from genuine anomaly and collision alerts.
+
+Use the **Corrupt Feed** control (or press F) to inject an eight-sigma fault
+into FEED-C for the selected universe for 15 ticks. The other two feeds retain
+the underlying signal; median fusion rejects the outlier and the alert reports
+the disagreement. Use **Inject Anomaly** to demonstrate a genuine change that
+is shared by all feeds: agreement stays high while the fused telemetry becomes
+abnormal. This makes the distinction between unreliable measurement and
+genuine system instability visible in the same demo.

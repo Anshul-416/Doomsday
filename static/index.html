@@ -41,7 +41,7 @@ h1{margin:2px 0 0;font-size:clamp(23px,3vw,38px);line-height:1.05;letter-spacing
 .tickbox{text-align:right;border-left:1px solid var(--line);padding-left:18px}
 .tickbox strong{display:block;font-size:23px;line-height:1.1;letter-spacing:.08em;color:#fff}
 .tickbox span{font-size:9px;letter-spacing:.2em;color:var(--muted)}
-.metrics{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px;margin-bottom:14px}
+.metrics{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:14px}
 .panel,.metric{position:relative;min-width:0;background:linear-gradient(145deg,rgba(24,19,45,.9),rgba(10,10,24,.88));border:1px solid var(--line);box-shadow:var(--glow);backdrop-filter:blur(12px)}
 .panel{border-radius:12px;padding:17px;overflow:hidden}
 .panel:before,.metric:before{content:"";position:absolute;top:0;left:12px;width:34px;height:2px;background:var(--purple);box-shadow:0 0 12px var(--purple)}
@@ -50,7 +50,7 @@ h1{margin:2px 0 0;font-size:clamp(23px,3vw,38px);line-height:1.05;letter-spacing
 .metric-label{font-size:9px;color:var(--muted);font-weight:800;letter-spacing:.16em;text-transform:uppercase}
 .metric-value{font-size:clamp(25px,2.4vw,34px);font-weight:800;letter-spacing:-.04em;margin-top:5px;line-height:1.15;font-variant-numeric:tabular-nums}
 .metric-note{font-size:10px;color:#827b9c;margin-top:4px}
-.metric:nth-child(1):before{background:var(--blue)}.metric:nth-child(2):before{background:var(--green)}.metric:nth-child(3):before{background:var(--yellow)}.metric:nth-child(4):before{background:var(--orange)}.metric:nth-child(5):before{background:var(--red)}
+.metric:nth-child(1):before{background:var(--blue)}.metric:nth-child(2):before{background:var(--green)}.metric:nth-child(3):before{background:var(--yellow)}.metric:nth-child(4):before{background:var(--orange)}.metric:nth-child(5):before{background:var(--red)}.metric:nth-child(6):before{background:var(--blue)}
 .layout{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(340px,.82fr);gap:14px;align-items:stretch}
 .map-panel{min-height:580px}
 .panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
@@ -93,6 +93,7 @@ button:hover{background:#282044;border-color:var(--purple);transform:translateY(
 button.danger{color:#ff8c9b;border-color:rgba(255,82,107,.5)}button.good{color:#72caff;border-color:rgba(84,191,255,.5)}button.primary{color:#c5a5ff}
 #inject-status{font-size:10px;color:var(--muted);flex:1;min-width:150px}
 .hints{display:flex;gap:13px;flex-wrap:wrap;margin-top:9px;color:#8c84a5;font-size:9px;letter-spacing:.08em}
+button.caution{color:#f4df69;border-color:rgba(244,223,105,.5)}
 kbd{font:inherit;color:#e1d5ff;border:1px solid rgba(168,121,255,.35);background:rgba(168,121,255,.1);border-radius:4px;padding:2px 5px}
 .lower{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,.7fr);gap:14px;margin-top:14px}
 .mission{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 16px}
@@ -142,6 +143,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
   <div class="metric"><div class="metric-label">Anomalies detected</div><div class="metric-value" id="metric-anomalies">—</div><div class="metric-note">Current simulation tick</div></div>
   <div class="metric"><div class="metric-label">Unstable universes</div><div class="metric-value" id="metric-unstable">—</div><div class="metric-note">Outside stable parameters</div></div>
   <div class="metric"><div class="metric-label">Critical pairs</div><div class="metric-value" id="metric-pairs">—</div><div class="metric-note">High-risk collision links</div></div>
+  <div class="metric"><div class="metric-label">Data quality</div><div class="metric-value" id="metric-quality">—</div><div class="metric-note">Cross-feed agreement · %</div></div>
 </section>
 
 <section class="layout">
@@ -167,10 +169,11 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
       <select id="universe-select" aria-label="Select universe"><option value="">Waiting for universes…</option></select>
       <button id="inject-button" class="primary" type="button">＋ Inject anomaly <small>[I]</small></button>
       <button id="collision-button" class="danger" type="button">⚠ Trigger collision <small>[C]</small></button>
+      <button id="corrupt-button" class="caution" type="button">◈ Corrupt feed <small>[F]</small></button>
       <button id="stabilize-button" class="good" type="button">⬡ Stabilize <small>[S]</small></button>
       <span id="inject-status" aria-live="polite">Awaiting target selection…</span>
     </div>
-    <div class="hints"><span><kbd>C</kbd> COLLISION</span><span><kbd>S</kbd> STABILIZE</span><span><kbd>I</kbd> INJECT ANOMALY</span><span>CLICK A PORTAL TO SELECT</span></div>
+    <div class="hints"><span><kbd>C</kbd> COLLISION</span><span><kbd>F</kbd> CORRUPT FEED</span><span><kbd>S</kbd> STABILIZE</span><span><kbd>I</kbd> INJECT ANOMALY</span><span>CLICK A PORTAL TO SELECT</span></div>
   </section>
 
   <aside class="side">
@@ -186,7 +189,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
 </section>
 
 <section class="lower">
-  <div class="panel mission"><div><div class="hud-label">Mission status</div><strong>● STARK PROTOCOL: ACTIVE</strong><div><span>Multiverse containment network · Autonomous monitoring engaged</span></div></div><div style="text-align:right"><div class="hud-label">Selected universe</div><strong id="selected-readout" style="color:var(--blue)">—</strong></div></div>
+  <div class="panel mission"><div><div class="hud-label">Mission status</div><strong>● STARK PROTOCOL: ACTIVE</strong><div><span>Multiverse containment network · Autonomous monitoring engaged</span></div></div><div style="text-align:right"><div class="hud-label">Selected universe</div><strong id="selected-readout" style="color:var(--blue)">—</strong><span id="selected-quality" style="display:block;margin-top:3px">Feed agreement —</span></div></div>
   <div class="panel mission"><div><div class="hud-label">System telemetry</div><span id="last-updated">No telemetry received</span></div><div style="text-align:right"><div class="hud-label">Interface</div><span>J.A.R.V.I.S. // v1.0</span></div></div>
 </section>
 <footer class="footer"><span>STARK INDUSTRIES · REALITY MONITORING DIVISION</span><span>OPERATION DOOMSDAY · LIVE DEMONSTRATION</span></footer>
@@ -291,6 +294,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
       const u=item.u,status=statusOf(u),color=COLORS[status],selected=id===selectedId;
       const pulse=reducedMotion?0:(Math.sin(t*2.2+item.x*.02)*.5+.5);
       const risk=latestRisks.some(r=>(String(r.universe_a)===id||String(r.universe_b)===id)&&Number(r.risk_score)>55);
+      const feedIssue=Number(u.data_quality??100)<99;
       const radius=5.5+(u.is_anomaly?2:0);
       ctx.save();
       // Orbiting ring.
@@ -302,11 +306,14 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
       ctx.beginPath();ctx.arc(item.x,item.y,17+pulse*4,0,Math.PI*2);ctx.fill();ctx.restore();
       ctx.save();ctx.fillStyle=color;ctx.shadowColor=color;ctx.shadowBlur=14;
       ctx.beginPath();ctx.arc(item.x,item.y,radius,0,Math.PI*2);ctx.fill();ctx.restore();
-      if(u.is_anomaly||risk||selected){
+      if(u.is_anomaly||risk||selected||feedIssue){
         ctx.save();ctx.strokeStyle=color;ctx.globalAlpha=.55+pulse*.3;ctx.lineWidth=1.3;
         ctx.beginPath();ctx.arc(item.x,item.y,selected?20:14+pulse*3,0,Math.PI*2);ctx.stroke();ctx.restore();
       }
-      if(selected||u.is_anomaly){
+      if(feedIssue){
+        ctx.save();ctx.strokeStyle="#f4df69";ctx.globalAlpha=.9;ctx.lineWidth=1.5;ctx.setLineDash([2,3]);ctx.beginPath();ctx.arc(item.x,item.y,23,0,Math.PI*2);ctx.stroke();ctx.restore();
+      }
+      if(selected||u.is_anomaly||feedIssue){
         ctx.save();ctx.font="bold 10px system-ui";ctx.fillStyle=selected?"#fff":"#d5c8f4";
         ctx.shadowColor="#070610";ctx.shadowBlur=5;ctx.fillText(id,item.x+12,item.y-11);ctx.restore();
       }
@@ -370,6 +377,15 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
     }
     select.value=selectedId;
     byId("selected-readout").textContent=selectedId||"—";
+    const selected=latestUniverses.find(u=>String(u.universe_id)===selectedId);
+    if(selected){
+      const q=Number(selected.data_quality??100);
+      const bad=Array.isArray(selected.unreliable_sources)?selected.unreliable_sources:[];
+      byId("selected-quality").textContent="Feed agreement "+q.toFixed(1)+"%"+(bad.length?" · rejected "+bad.join(", "):" · all feeds consistent");
+      byId("selected-quality").style.color=bad.length?"#f4df69":"#65f5ae";
+    } else {
+      byId("selected-quality").textContent="Feed agreement —";
+    }
   }
   function render(snapshot) {
     if(!snapshot||typeof snapshot!=="object")return;
@@ -385,6 +401,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
     countTo(byId("metric-anomalies"),summary.anomaly_count??0);
     countTo(byId("metric-unstable"),summary.unstable_count??0);
     countTo(byId("metric-pairs"),summary.high_risk_pairs??0);
+    countTo(byId("metric-quality"),summary.average_data_quality??100,1);
     byId("trend-value").textContent=Number(summary.average_stability??0).toFixed(1)+" / 100";
     byId("map-count").textContent=latestUniverses.length+" LIVE NODES";
     byId("last-updated").textContent="Updated "+(snapshot.timestamp?new Date(snapshot.timestamp).toLocaleTimeString():"just now");
@@ -425,6 +442,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
       if(type==="collision"){effects.push({id,start:performance.now()/1000,duration:1.5,type:"shock"});showBanner("COLLISION IMMINENT","red");document.body.classList.add("collision");setTimeout(()=>document.body.classList.remove("collision"),700);}
       if(type==="stabilize"){effects.push({id,start:performance.now()/1000,duration:1.8,type:"shield"});showBanner("STABILIZER ONLINE","blue");if(soundEnabled)playTone(660,.28,"sine");}
       if(type==="inject"){showBanner("ANOMALY INJECTED","red");}
+      if(type==="corrupt"){showBanner("CONFLICTING FEED INJECTED","red");}
     }catch(error){byId("inject-status").textContent=error.message;}
   }
   function showBanner(message,kind){
@@ -445,6 +463,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
   }
   byId("inject-button").addEventListener("click",()=>sendAction("/api/simulate/inject/","Scheduling anomaly…",d=>"Anomaly injected into "+d.universe_id,"inject"));
   byId("collision-button").addEventListener("click",()=>sendAction("/api/simulate/collision/","Triggering collision…",d=>"Collision at "+d.universe_id+" · spreads to "+(d.neighbours||[]).length+" neighbours in "+d.spread_in_ticks+" ticks","collision"));
+  byId("corrupt-button").addEventListener("click",()=>sendAction("/api/simulate/corrupt/","Injecting conflicting feed…",d=>"Conflicting "+d.source+" at "+d.universe_id+" for "+d.duration_ticks+" ticks","corrupt"));
   byId("stabilize-button").addEventListener("click",()=>sendAction("/api/stabilize/","Applying stabilizer…",d=>"Stabilizer applied to "+d.universe_id+" and its neighbours","stabilize"));
   byId("universe-select").addEventListener("change",e=>{selectedId=e.target.value;byId("selected-readout").textContent=selectedId;});
   byId("universe-map").addEventListener("click",event=>{
@@ -458,6 +477,7 @@ body.collision:after{background:radial-gradient(ellipse at center,transparent 48
     if(["INPUT","TEXTAREA","SELECT"].includes(document.activeElement?.tagName))return;
     const key=event.key.toLowerCase();
     if(key==="c")byId("collision-button").click();
+    if(key==="f")byId("corrupt-button").click();
     if(key==="s")byId("stabilize-button").click();
     if(key==="i")byId("inject-button").click();
   });

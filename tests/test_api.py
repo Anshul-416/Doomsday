@@ -36,7 +36,8 @@ class ApiTests(unittest.TestCase):
             self.assertIn(key, snapshot)
         first = snapshot["universes"][0]
         for key in ("universe_id", "stability_score", "anomaly_score", "is_anomaly",
-                    "status", "position_x", "position_y"):
+                    "status", "position_x", "position_y", "data_quality",
+                    "trusted_sources", "unreliable_sources"):
             self.assertIn(key, first)
         self.assertGreater(len(snapshot["edges"]), 0)
 
@@ -58,6 +59,15 @@ class ApiTests(unittest.TestCase):
                 first = websocket.receive_json()
                 later = [websocket.receive_json() for _ in range(3)][-1]
         self.assertGreater(later["tick"], first["tick"])
+
+    def test_conflicting_feed_endpoint(self):
+        with TestClient(main.app) as client:
+            response = client.post("/api/simulate/corrupt/U-05")
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            self.assertEqual(payload["status"], "conflicting feed injected")
+            self.assertEqual(payload["source"], "FEED-C")
+            self.assertEqual(payload["duration_ticks"], 15)
 
     def test_collision_raises_alerts_and_stabilize_clears_them(self):
         with TestClient(main.app) as client:

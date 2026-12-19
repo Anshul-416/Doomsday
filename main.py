@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse
 import collision
 import simulator
 from models import score_tick
+from sensor_fusion import SensorFusion
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -37,6 +38,7 @@ MAX_ANOMALY_ALERTS = 10      # anomaly alerts per tick that go into the feed
 
 # The live simulator is the same object collision.py builds its graph from.
 sim = simulator._sim
+fusion = SensorFusion()
 if os.getenv("STARK_QUIET") == "1":
     sim.random_events = False
 
@@ -63,7 +65,8 @@ def advance_simulation() -> dict:
     """Run one tick through the whole pipeline and build the dashboard snapshot."""
     global latest_snapshot
 
-    readings = sim.next_tick()
+    raw_readings = sim.next_tick()
+    readings, feed_diagnostics = fusion.fuse(raw_readings)
     scores = score_tick(readings)
     risk_alerts = collision.assess_risk(scores)["alerts"]
     tick = sim.t
@@ -85,6 +88,10 @@ def advance_simulation() -> dict:
             "status": status_from(stability, is_anomaly),
             "position_x": POSITIONS[uid][0],
             "position_y": POSITIONS[uid][1],
+            "data_quality": feed_diagnostics[uid]["data_quality"],
+            "trusted_sources": feed_diagnostics[uid]["trusted_sources"],
+            "unreliable_sources": feed_diagnostics[uid]["unreliable_sources"],
+            "max_source_deviation": feed_diagnostics[uid]["max_source_deviation"],
         })
         universe_records.append(record)
 
@@ -127,6 +134,23 @@ def advance_simulation() -> dict:
             ),
         })
 
+    unreliable_records = [
+        record for record in universe_records if record["unreliable_sources"]
+    ]
+    for number, record in enumerate(unreliable_records[:MAX_ANOMALY_ALERTS], start=1):
+        sources = ", ".join(record["unreliable_sources"])
+        current_alerts.append({
+            "alert_id": f"T{tick}-Q{number}",
+            "timestamp": timestamp,
+            "severity": "Warning",
+            "category": "Telemetry Integrity",
+            "message": (
+                f"{record['universe_id']}: {sources} disagrees with the other feeds. "
+                f"Median fusion retained the majority reading "
+                f"({record['data_quality']:.1f}% source agreement)."
+            ),
+        })
+
     alert_history.extend(a for a in current_alerts if a["severity"] in ("Warning", "Critical"))
 
     # J.A.R.V.I.S. briefing: the most urgent collision alert, or a calm status line
@@ -134,9 +158,15 @@ def advance_simulation() -> dict:
         briefing = collision.jarvis_message(risk_alerts[0])
         briefing_severity = risk_alerts[0]["severity"]
     elif anomalous:
-        briefing = (f"Sir, {len(anomalous)} universe(s) show anomalous telemetry. "
+        briefing = (f"Sir, {len(anomalous)} universe(s) show abnormal fused telemetry. "
                     f"No collision risk detected at this time.")
         briefing_severity = "Watch"
+    elif unreliable_records:
+        briefing = (
+            f"Sir, conflicting telemetry detected in {len(unreliable_records)} universe(s). "
+            "Outlier feeds have been rejected using median fusion; review the integrity alerts."
+        )
+        briefing_severity = "Warning"
     else:
         briefing = f"Sir, all {len(universe_records)} universes are within stable parameters."
         briefing_severity = "Normal"
@@ -151,6 +181,10 @@ def advance_simulation() -> dict:
             "anomaly_count": len(anomalous),
             "unstable_count": sum(1 for r in universe_records if r["status"] != "Stable"),
             "high_risk_pairs": sum(1 for r in collision_risks if r["severity"] == "Critical"),
+            "average_data_quality": round(
+                sum(r["data_quality"] for r in universe_records) / len(universe_records), 1
+            ),
+            "unreliable_universes": len(unreliable_records),
         },
         "universes": universe_records,
         "edges": EDGES,
@@ -255,10 +289,23 @@ async def trigger_collision(universe_id: str):
     }
 
 
+@app.post("/api/simulate/corrupt/{universe_id}")
+async def corrupt_feed(universe_id: str):
+    uid = _check_universe(universe_id)
+    fault = fusion.inject_conflict(uid, current_tick=sim.t, duration=15)
+    return {
+        "status": "conflicting feed injected",
+        "universe_id": uid,
+        "source": fault["source"],
+        "duration_ticks": 15,
+    }
+
+
 @app.post("/api/stabilize/{universe_id}")
 async def stabilize(universe_id: str):
     uid = _check_universe(universe_id)
     collision.apply_stabilizer(uid)
+    fusion.clear_conflict(uid)
     return {"status": "stabilizer applied", "universe_id": uid}
 
 
