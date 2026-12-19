@@ -1,24 +1,12 @@
-"""Tests for the teammate FeatureBuilder/model contract and collision module."""
+"""Tests for the teammate FeatureBuilder/model contract and current collision module."""
 
 import unittest
 
 import numpy as np
 import pandas as pd
 
-from collision import (
-    GRAPH,
-    apply_stabilizer,
-    assess_risk,
-    get_neighbors,
-    jarvis_message,
-    reset_risk_history,
-    what_if_stabilize,
-)
-from features import (
-    FeatureBuilder,
-    build_training_matrix,
-    robust_center_scale,
-)
+from collision import G, apply_stabilizer, assess_risk, get_neighbors, jarvis_message
+from features import FeatureBuilder, build_training_matrix, robust_center_scale
 from models import score_tick
 from schemas import FEATURES, N_UNIVERSES, NEIGHBOR_RADIUS
 from simulator import Simulator, _sim
@@ -86,7 +74,10 @@ class FeatureTests(unittest.TestCase):
         for tick in range(1, 4):
             for index in range(3):
                 row = {"universe_id": f"U-{index + 1:02d}", "t": tick, "label": 0}
-                row.update({feature: float(tick + index + j) for j, feature in enumerate(FEATURES)})
+                row.update({
+                    feature: float(tick + index + j)
+                    for j, feature in enumerate(FEATURES)
+                })
                 rows.append(row)
         frame = pd.DataFrame(rows)
         center, scale = robust_center_scale(frame[FEATURES])
@@ -106,46 +97,51 @@ class ModelTests(unittest.TestCase):
 
 
 class CollisionTests(unittest.TestCase):
-    def setUp(self):
-        reset_risk_history()
-
     def test_graph_and_neighbor_api(self):
-        self.assertEqual(GRAPH.number_of_nodes(), N_UNIVERSES)
-        self.assertGreater(GRAPH.number_of_edges(), 0)
-        self.assertIn("U-01", get_neighbors())
+        self.assertEqual(G.number_of_nodes(), N_UNIVERSES)
+        self.assertGreater(G.number_of_edges(), 0)
+        neighbors = get_neighbors()
+        self.assertEqual(set(neighbors), set(G.nodes))
+        self.assertTrue(all(len(value) >= 1 for value in neighbors.values()))
 
     def test_risk_alert_contract_and_jarvis_message(self):
-        pair = max(GRAPH.edges(data=True), key=lambda edge: edge[2]["weight"])[:2]
+        pair = max(G.edges(data=True), key=lambda edge: edge[2]["proximity"])[:2]
         scores = {
             uid: {"stability": 100.0, "anomaly": 0.0}
-            for uid in GRAPH.nodes
+            for uid in G.nodes
         }
         for uid in pair:
             scores[uid] = {"stability": 2.0, "anomaly": 0.99}
 
         result = assess_risk(scores)
         self.assertIn("alerts", result)
-        self.assertTrue(result["alerts"])
-        alert = result["alerts"][0]
+        alert = next(item for item in result["alerts"] if set(item["pair"]) == set(pair))
         self.assertEqual(set(alert), {"pair", "risk", "severity"})
         self.assertTrue(0.0 <= alert["risk"] <= 1.0)
         self.assertIn("Sir", jarvis_message(alert))
 
-    def test_what_if_stabilize_reduces_pair_risk(self):
-        pair = max(GRAPH.edges(data=True), key=lambda edge: edge[2]["weight"])[:2]
+    def test_apply_stabilizer_reduces_pair_risk_and_cancels_events(self):
+        pair = max(G.edges(data=True), key=lambda edge: edge[2]["proximity"])[:2]
         scores = {
             uid: {"stability": 100.0, "anomaly": 0.0}
-            for uid in GRAPH.nodes
+            for uid in G.nodes
         }
         for uid in pair:
             scores[uid] = {"stability": 0.0, "anomaly": 1.0}
-        result = what_if_stabilize(pair[0], scores)
-        self.assertGreater(result["risk_before"], result["risk_after"])
 
-    def test_apply_stabilizer_cancels_live_simulator_event(self):
-        _sim.inject("U-01", "spike", magnitude=8.0, duration=10)
-        apply_stabilizer("U-01")
-        self.assertFalse(any(event["uid"] == "U-01" for event in _sim.events))
+        before_alerts = assess_risk(scores)["alerts"]
+        before = next(item["risk"] for item in before_alerts if set(item["pair"]) == set(pair))
+
+        _sim.inject(pair[0], "spike", magnitude=8.0, duration=10)
+        apply_stabilizer(pair[0])
+
+        self.assertFalse(any(event["uid"] == pair[0] for event in _sim.events))
+        after_alerts = assess_risk(scores)["alerts"]
+        after = next(
+            (item["risk"] for item in after_alerts if set(item["pair"]) == set(pair)),
+            0.0,
+        )
+        self.assertLess(after, before)
 
 
 if __name__ == "__main__":
