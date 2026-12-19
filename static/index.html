@@ -69,6 +69,13 @@
     select, button { border: 1px solid var(--line); background: #102536; color: var(--text); border-radius: 8px; padding: 9px 12px; font: inherit; }
     button { cursor: pointer; border-color: rgba(83,215,232,.45); color: var(--cyan); font-weight: 700; }
     button:hover { background: #17384a; }
+    .briefing { margin-top: 14px; border: 1px solid rgba(83,215,232,.35); border-radius: 10px; background: rgba(6,18,28,.6); padding: 10px 14px; }
+    .briefing.Warning { border-color: var(--amber); }
+    .briefing.Critical { border-color: var(--red); }
+    .briefing-label { color: var(--cyan); font-size: 10px; letter-spacing: .18em; font-weight: 800; }
+    .briefing-text { margin-top: 3px; font-size: 13px; }
+    button.danger { color: var(--red); border-color: rgba(255,116,126,.5); }
+    button.good { color: var(--green); border-color: rgba(140,224,177,.5); }
     .footer { display: flex; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 10px; margin-top: 16px; }
     .empty { color: var(--muted); text-align: center; padding: 28px 10px; }
     @media (max-width: 900px) {
@@ -108,7 +115,7 @@
       <div class="panel">
         <div class="panel-head">
           <div><h2>Universe proximity field</h2><div class="muted">Node colour represents current stability</div></div>
-          <div class="muted" id="map-count">50 nodes</div>
+          <div class="muted" id="map-count">30 nodes</div>
         </div>
         <div class="map-wrap"><canvas id="universe-map"></canvas></div>
         <div class="legend">
@@ -116,10 +123,16 @@
           <span><i class="swatch" style="background:var(--amber)"></i>Watch / Warning</span>
           <span><i class="swatch" style="background:var(--red)"></i>Critical</span>
         </div>
+        <div class="briefing" id="briefing">
+          <div class="briefing-label">J.A.R.V.I.S. BRIEFING</div>
+          <div class="briefing-text" id="briefing-text">Awaiting telemetry, sir.</div>
+        </div>
         <div class="controls">
           <select id="universe-select" aria-label="Select universe"></select>
           <button id="inject-button">Inject anomaly</button>
-          <span id="inject-status" class="muted">Controlled demo event · 5 ticks</span>
+          <button id="collision-button" class="danger">Trigger collision</button>
+          <button id="stabilize-button" class="good">Stabilize</button>
+          <span id="inject-status" class="muted">Pick a universe (or click a node), then act</span>
         </div>
       </div>
 
@@ -164,6 +177,10 @@
       return { ctx, width, height };
     }
 
+    let latestEdges = [];
+    let latestRisks = [];
+    let nodePositions = new Map();
+
     function drawMap(universes) {
       const canvas = byId("universe-map");
       const setup = setupCanvas(canvas);
@@ -172,28 +189,47 @@
       const height = setup.height;
       ctx.clearRect(0, 0, width, height);
 
-      const positions = new Map();
+      // positions come straight from the simulator (0 to 10 on both axes)
+      nodePositions = new Map();
       universes.forEach((u) => {
-        const x = 25 + (u.position_x / 9) * (width - 50);
-        const y = 25 + (u.position_y / 4) * (height - 50);
-        positions.set(u.universe_id, { x, y, u });
+        const x = 25 + (u.position_x / 10) * (width - 50);
+        const y = 25 + (u.position_y / 10) * (height - 50);
+        nodePositions.set(u.universe_id, { x, y, u });
       });
 
+      // proximity links, faint
       ctx.strokeStyle = "rgba(83,215,232,.12)";
       ctx.lineWidth = 1;
-      for (const item of positions.values()) {
-        const right = universes.find((v) => v.position_x === item.u.position_x + 1 && v.position_y === item.u.position_y);
-        const down = universes.find((v) => v.position_x === item.u.position_x && v.position_y === item.u.position_y + 1);
-        [right, down].filter(Boolean).forEach((neighbor) => {
-          const target = positions.get(neighbor.universe_id);
-          ctx.beginPath();
-          ctx.moveTo(item.x, item.y);
-          ctx.lineTo(target.x, target.y);
-          ctx.stroke();
-        });
-      }
+      latestEdges.forEach(([a, b]) => {
+        const p = nodePositions.get(a);
+        const q = nodePositions.get(b);
+        if (!p || !q) return;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(q.x, q.y);
+        ctx.stroke();
+      });
 
-      for (const item of positions.values()) {
+      // links at collision risk, coloured by severity and thicker when riskier
+      const riskColor = { Watch: "#53d7e8", Warning: "#ffc66d", Critical: "#ff747e" };
+      latestRisks.forEach((risk) => {
+        const p = nodePositions.get(risk.universe_a);
+        const q = nodePositions.get(risk.universe_b);
+        if (!p || !q) return;
+        ctx.strokeStyle = riskColor[risk.severity] || "#ffc66d";
+        ctx.lineWidth = 1 + risk.risk_score / 35;
+        ctx.globalAlpha = .85;
+        ctx.beginPath();
+        ctx.moveTo(p.x, p.y);
+        ctx.lineTo(q.x, q.y);
+        ctx.stroke();
+      });
+      ctx.globalAlpha = 1;
+      ctx.lineWidth = 1;
+
+      const selectedId = byId("universe-select").value;
+      ctx.font = "10px sans-serif";
+      for (const item of nodePositions.values()) {
         const color = stabilityColor(item.u.stability_score);
         ctx.beginPath();
         ctx.fillStyle = color;
@@ -209,6 +245,16 @@
           ctx.arc(item.x, item.y, 12, 0, Math.PI * 2);
           ctx.stroke();
           ctx.globalAlpha = 1;
+        }
+        if (item.u.universe_id === selectedId) {
+          ctx.beginPath();
+          ctx.strokeStyle = "#e8f1f5";
+          ctx.arc(item.x, item.y, 15, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+        if (item.u.is_anomaly || item.u.universe_id === selectedId) {
+          ctx.fillStyle = "#e8f1f5";
+          ctx.fillText(item.u.universe_id, item.x + 10, item.y - 10);
         }
       }
     }
@@ -264,6 +310,8 @@
     function render(snapshot) {
       const summary = snapshot.summary;
       latestUniverses = snapshot.universes || [];
+      latestEdges = snapshot.edges || [];
+      latestRisks = snapshot.collision_risks || [];
       byId("tick-label").textContent = "· Tick " + snapshot.tick;
       byId("metric-universes").textContent = summary.universe_count;
       byId("metric-stability").textContent = summary.average_stability.toFixed(1);
@@ -273,6 +321,8 @@
       byId("trend-value").textContent = summary.average_stability.toFixed(1) + " / 100";
       byId("map-count").textContent = latestUniverses.length + " nodes";
       byId("last-updated").textContent = "Updated " + new Date(snapshot.timestamp).toLocaleTimeString();
+      byId("briefing").className = "briefing " + (snapshot.briefing_severity || "");
+      byId("briefing-text").textContent = snapshot.briefing || "";
 
       history.push(summary.average_stability);
       if (history.length > 40) history.shift();
@@ -306,17 +356,47 @@
       socket.onerror = () => socket.close();
     }
 
-    byId("inject-button").addEventListener("click", async () => {
+    async function sendAction(url, pendingText, doneText) {
       const universeId = byId("universe-select").value;
       if (!universeId) return;
-      byId("inject-status").textContent = "Scheduling anomaly…";
+      byId("inject-status").textContent = pendingText;
       try {
-        const response = await fetch("/api/simulate/inject/" + encodeURIComponent(universeId), { method: "POST" });
+        const response = await fetch(url + encodeURIComponent(universeId), { method: "POST" });
         const data = await response.json();
         if (!response.ok) throw new Error(data.detail || "Request failed");
-        byId("inject-status").textContent = "Anomaly injected into " + data.universe_id;
+        byId("inject-status").textContent = doneText(data);
       } catch (error) {
         byId("inject-status").textContent = error.message;
+      }
+    }
+
+    byId("inject-button").addEventListener("click", () => sendAction(
+      "/api/simulate/inject/", "Scheduling anomaly…",
+      (d) => "Anomaly injected into " + d.universe_id));
+
+    byId("collision-button").addEventListener("click", () => sendAction(
+      "/api/simulate/collision/", "Triggering collision…",
+      (d) => "Collision at " + d.universe_id + " · spreads to " + d.neighbours.length + " neighbours in " + d.spread_in_ticks + " ticks"));
+
+    byId("stabilize-button").addEventListener("click", () => sendAction(
+      "/api/stabilize/", "Applying stabilizer…",
+      (d) => "Stabilizer applied to " + d.universe_id + " and its neighbours"));
+
+    byId("universe-select").addEventListener("change", () => drawMap(latestUniverses));
+
+    byId("universe-map").addEventListener("click", (event) => {
+      const rect = event.currentTarget.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      let best = null;
+      let bestDistance = 18;
+      nodePositions.forEach((item, id) => {
+        const distance = Math.hypot(item.x - x, item.y - y);
+        if (distance < bestDistance) { best = id; bestDistance = distance; }
+      });
+      if (best) {
+        byId("universe-select").value = best;
+        drawMap(latestUniverses);
       }
     });
 
