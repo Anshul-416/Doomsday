@@ -9,7 +9,6 @@ OUTLIER_THRESHOLD = 3.5
 FAULT_SIGMA = 8.0
 SOURCE_NOISE_FRACTION = 0.04
 DEFAULT_AUTO_INTERVAL = (45, 90)  # ticks; at 1 second/tick, about once per 45–90 seconds
-DEFAULT_AUTO_DURATION = (12, 20)
 
 
 class SensorFusion:
@@ -55,7 +54,8 @@ class SensorFusion:
 
         active = {
             uid for uid, fault in self.faults.items()
-            if fault["start_tick"] <= tick <= fault["end_tick"]
+            if fault["start_tick"] <= tick
+            and (fault["end_tick"] is None or tick <= fault["end_tick"])
         }
         candidates = [
             row["universe_id"] for row in readings
