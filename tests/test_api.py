@@ -68,6 +68,7 @@ class ApiTests(unittest.TestCase):
             self.assertEqual(payload["status"], "conflicting feed injected")
             self.assertEqual(payload["source"], "FEED-C")
             self.assertEqual(payload["duration_ticks"], 15)
+            main.fusion.clear_conflict("U-05")
 
     def test_collision_raises_alerts_and_stabilize_clears_them(self):
         with TestClient(main.app) as client:
